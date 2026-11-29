@@ -5,14 +5,25 @@ import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseS
 // 流服务是安全边界：token 鉴权 + 目录越界拦截必须穷举覆盖
 
 describe('parseStreamRoute', () => {
-  it('识别三种路由', () => {
+  it('识别路由', () => {
     expect(parseStreamRoute('/stream/abc123/3')).toEqual({ kind: 'stream', id: 'abc123', fileIndex: '3' })
     expect(parseStreamRoute('/subtitle/abc/2')).toEqual({ kind: 'subtitle', id: 'abc', fileIndex: '2' })
     expect(parseStreamRoute('/compat/session-1')).toEqual({ kind: 'compat', id: 'session-1' })
+    expect(parseStreamRoute('/local/0a1b2c3d')).toEqual({ kind: 'local', id: '0a1b2c3d' })
+    expect(parseStreamRoute('/p/0a1b2c3d4e5f6a7b/0a1b2c3d4e5f/1080p.av1.mp4.m3u8')).toEqual({ kind: 'proxy', id: '0a1b2c3d4e5f', token: '0a1b2c3d4e5f6a7b', suffix: '1080p.av1.mp4.m3u8' })
+    expect(parseStreamRoute('/p/0a1b2c3d4e5f6a7b/0a1b2c3d4e5f/chunks/seg%200.ts').suffix).toBe('chunks/seg 0.ts')
+  })
+
+  it('识别 /pu 路由（内嵌完整上游地址的清单重写引用）', () => {
+    const encoded = Buffer.from('https://cdn.example.com/other/seg-1.m4s', 'utf8').toString('base64url')
+    expect(parseStreamRoute(`/pu/0a1b2c3d4e5f6a7b/0a1b2c3d4e5f/${encoded}`)).toEqual({ kind: 'proxy', id: '0a1b2c3d4e5f', token: '0a1b2c3d4e5f6a7b', absoluteUrl: 'https://cdn.example.com/other/seg-1.m4s' })
+    // 解码失败 / 非 http(s) 内容一律 unknown（不允许借路由回源任意 scheme）
+    expect(parseStreamRoute('/pu/0a1b2c3d4e5f6a7b/0a1b2c3d4e5f/!!!bad!!!').kind).toBe('unknown')
+    expect(parseStreamRoute(`/pu/0a1b2c3d4e5f6a7b/0a1b2c3d4e5f/${Buffer.from('file:///etc/passwd', 'utf8').toString('base64url')}`).kind).toBe('unknown')
   })
 
   it('不认识或形似但多余的路径一律 unknown', () => {
-    for (const path of ['/', '/stream', '/stream/abc', '/stream/abc/x', '/stream/abc/1/2', '/stream//1', '/compat/a/b', '/../etc/passwd', '/streamevil/1']) {
+    for (const path of ['/', '/stream', '/stream/abc', '/stream/abc/x', '/stream/abc/1/2', '/stream//1', '/compat/a/b', '/../etc/passwd', '/streamevil/1', '/p', '/p/tok', '/p/tok/id', '/p/tok/id/', '/p/zzz/0a1b/file', '/p/0a1b/zzz/file', '/p/0a1b/0a1b', '/pu', '/pu/tok/id', '/pu/tok/id/', '/proxypath/abc', '/local/zzz', '/local/abc/def']) {
       expect(parseStreamRoute(path).kind).toBe('unknown')
     }
   })

@@ -1,7 +1,7 @@
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'child_process'
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, statSync } from 'fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
-import { app, shell } from 'electron'
+import { app, net, shell } from 'electron'
 import { join, basename, dirname, relative, resolve } from 'path'
 import { createHash, randomBytes } from 'crypto'
 import { XMLParser } from 'fast-xml-parser'
@@ -13,16 +13,17 @@ import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, pla
 import { parseStereoFromProbe, probeStereoFromContainer } from './stereo-detect'
 import type { StereoMode } from '../src/services/stereo3d'
 import { parseByteRange } from './http-range'
+import { encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsManifest } from './hls-manifest'
 import { buildBtTrackers, splitTrackers } from './tracker-merge'
 import { decideMetadataPhase } from './metadata-wait'
 import { countPieces, isRangeDownloaded, pieceLengthFromBitfield } from './piece-availability'
 import { companionSubtitleIndexes, mergeSelectFileIndexes } from './file-selection'
 import { filterMetadataPlaceholders, resolveTaskName, displayNameFromMagnet } from './torrent-display'
-import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, tokenMatches } from './stream-server'
+import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, tokenMatches, type StreamRoute } from './stream-server'
 import { computeProgress, computeTimeRemaining, isFinished as isFinishedBytes, mapAriaState, retryDelayMs, selectFileIndexes } from './aria-status'
 import { extractEmbeddedCover } from './cover-art'
 import type { ChildProcess } from 'child_process'
-import type { CompatProgressEvent, GlobalStat, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../src/types'
+import type { CompatProgressEvent, GlobalStat, ProxyTarget, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../src/types'
 import { LOCAL_MEDIA_HASH } from '../src/types'
 
 // 渲染层用 fetch 探测数据就绪（跨源），需要放行这些预检头；真正的内容访问仍由 token 把关
@@ -65,6 +66,11 @@ const DEFAULT_COOKIE_CLIENT = 'web_embedded,web_safari'
 
 // URL 以这些扩展名结尾时按直链处理，不再交给 yt-dlp 探测（网页类 URL 才走视频站点解析）
 const DIRECT_MEDIA_EXTENSIONS = [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, '.zip', '.rar', '.7z', '.gz', '.iso', '.exe', '.apk', '.dmg', '.pdf', '.epub', '.txt', '.xml', '.json']
+
+// 回源注册表条目：url 是注册时的完整清单/直链 URL（保留签名 query）；base 是清单所在目录
+// （子请求按它拼接回上游）；filename 是清单在本地代理地址里的相对名（判断子请求是否清单本身）；
+// host 用于 Cookie 回填的主机比对（只把 Cookie 带回签名域，不外泄给第三方 CDN）
+interface ProxyTargetEntry { url: string; base: string; filename: string; host: string; referer?: string; userAgent?: string; cookie?: string }
 
 export type InputKind = 'magnet' | 'torrent' | 'metalink' | 'hls' | 'http' | 'ftp' | 'web' | 'unknown'
 // 输入分流：决定任务走 BT、直链、HLS 或视频站点解析（web = http(s) 但非明显直链，需 yt-dlp 探测）
@@ -214,6 +220,9 @@ class TorrentEngine {
   // 本地媒体注册表：/local/<id> → 绝对路径（仅收录通过文件对话框选中、经 getLocalMediaUrl 登记的文件）；
   // id 由路径 sha1 派生，重复注册幂等；仍走 token 鉴权与 Range，越权面与 /stream 一致
   private localMedia = new Map<string, string>()
+  // 远端流回源注册表：/p/<token>/<id>/… → 嗅探到的远端媒体 URL + 捕获的 Referer/UA/Cookie；
+  // 播放器经本地服务取流，回填嗅探头（CDN 校验 Referer/UA 的站直连会 403），同时保持同源（画布不污染）
+  private proxyTargets = new Map<string, ProxyTargetEntry>()
   private destroying = false
   private spawning: Promise<void> | null = null
   private refreshing = false
@@ -1407,6 +1416,29 @@ class TorrentEngine {
     return `http://127.0.0.1:${this.serverPort}/local/${id}?token=${this.streamToken}`
   }
 
+  // 远端流代理（不经下载任务）：登记嗅探到的媒体 URL 并返回 /p/<token>/<id>/<文件名> 流地址。
+  // token 与 id 放路径而非 query：HLS 播放器解析清单内相对地址时丢 query 不丢路径，
+  // 分片/变体子请求才能带回鉴权与目标 id（子请求按清单所在目录 base 拼接回上游）。
+  // 只接受 http(s)——blob:/data: 无法回源，由渲染层的嗅探分类提前过滤。
+  getProxyUrl(target: ProxyTarget) {
+    const url = target.url.trim()
+    if (!/^https?:\/\//i.test(url)) throw new Error('仅支持 http(s) 直链代理')
+    const parsed = new URL(url)
+    const lastSlash = parsed.pathname.lastIndexOf('/')
+    let filename: string
+    try { filename = decodeURIComponent(lastSlash >= 0 ? parsed.pathname.slice(lastSlash + 1) : '') } catch { filename = parsed.pathname.slice(lastSlash + 1) }
+    if (!filename) filename = 'stream'
+    const base = `${parsed.origin}${parsed.pathname.slice(0, lastSlash + 1)}`
+    const id = createHash('sha1').update(url).digest('hex')
+    // 注册表设上限兜底（正常使用远达不到）：超出时淘汰最早登记的条目
+    if (!this.proxyTargets.has(id) && this.proxyTargets.size >= 200) {
+      const oldest = this.proxyTargets.keys().next().value
+      if (oldest) this.proxyTargets.delete(oldest)
+    }
+    this.proxyTargets.set(id, { url, base, filename, host: parsed.host, referer: target.referer, userAgent: target.userAgent, cookie: target.cookie })
+    return `http://127.0.0.1:${this.serverPort}/p/${this.streamToken}/${id}/${encodeURIComponent(filename)}`
+  }
+
   // 本地视频的同目录字幕：收集可挂载的 srt/vtt，同名/同前缀的排前面（最终排序仍由渲染层 rankSubtitles 决定）
   getLocalSubtitles(videoPath: string): TorrentFileInfo[] {
     const dir = dirname(resolve(videoPath))
@@ -1557,12 +1589,13 @@ class TorrentEngine {
   private handleStream(request: IncomingMessage, response: ServerResponse) {
     let url: URL
     try { url = new URL(request.url || '/', `http://127.0.0.1:${this.serverPort}`) } catch { response.writeHead(400); response.end(); return }
-    // 随机 token 防止本机其它进程或浏览器页面（CSRF/DNS rebinding）读取下载内容
-    if (!tokenMatches(url.searchParams.get('token'), this.streamToken)) { response.writeHead(403); response.end(); return }
-    // 渲染层用 fetch 探测数据就绪状态（跨源），需要放行 CORS 预检；安全性由 token 保证
-    if (request.method === 'OPTIONS') { response.writeHead(204, { ...CORS_PREFLIGHT }); response.end(); return }
     const cors = { 'access-control-allow-origin': '*' }
     const route = parseStreamRoute(url.pathname)
+    // 随机 token 防止本机其它进程或浏览器页面（CSRF/DNS rebinding）读取下载内容；
+    // proxy 路由的 token 内嵌在路径里（HLS 相对地址解析会丢 query），其余路由走 query
+    if (!tokenMatches(url.searchParams.get('token') || route.token || null, this.streamToken)) { response.writeHead(403); response.end(); return }
+    // 渲染层用 fetch 探测数据就绪状态（跨源），需要放行 CORS 预检；安全性由 token 保证
+    if (request.method === 'OPTIONS') { response.writeHead(204, { ...CORS_PREFLIGHT }); response.end(); return }
     if (route.kind === 'unknown') { response.writeHead(404, cors); response.end(); return }
     // 兼容播放副本：转码输出在下载目录的 .btviewer-compat 下，走同一套 token 与 Range 逻辑
     if (route.kind === 'compat') { this.serveCompatFile(request, response, route.id, cors); return }
@@ -1570,6 +1603,8 @@ class TorrentEngine {
     if (route.kind === 'subtitle') { this.serveSubtitle(response, route.id, route.fileIndex || '', cors); return }
     // 本地媒体路由：注册表内的磁盘文件，媒体走 Range、字幕走 srt→vtt 转换
     if (route.kind === 'local') { this.serveLocalFile(request, response, route.id, cors); return }
+    // 远端流代理：回源嗅探到的媒体 URL（回填 Referer/UA/Cookie、透传 Range）
+    if (route.kind === 'proxy') { this.serveProxy(request, response, route, cors); return }
     this.serveTaskFile(request, response, route.id, route.fileIndex || '', cors)
   }
 
@@ -1664,7 +1699,77 @@ class TorrentEngine {
     this.serveFileRange(request, response, path, cors)
   }
 
-  // Range 读取：/stream 与 /compat 共用；响应头由 buildRangeResponse 统一决定（有单测）
+  // 远端流代理：回源嗅探到的媒体 URL（回填嗅探时的 Referer/UA/Cookie、透传 Range）。
+  // 用 Electron net（Chromium 网络栈）而非 Node fetch：自动跟随系统代理设置（Node fetch 直连在
+  // 代理环境下不可达），且不受浏览器 fetch 规范对 Referer/Cookie 头的禁改限制；
+  // 经本地服务回源同时保持同源（crossorigin 画布不污染，截图/录制可用）。
+  // HLS 清单回传前做子资源重写（hls-manifest.ts）：清单内的绝对/根相对引用直连会被 CORS 拦
+  // （表现正是「清单能载入、时长显示，但画面不出来」），改写成本地代理地址后分片/密钥也走回源。
+  private serveProxy(request: IncomingMessage, response: ServerResponse, route: StreamRoute, cors: Record<string, string>) {
+    const target = this.proxyTargets.get(route.id)
+    if (!target) { response.writeHead(404, cors); response.end('Proxy target not registered'); return }
+    // 上游 URL：/pu 路由用内嵌的完整地址；/p 路由清单自己的文件名原样用注册 URL（保留签名 query），
+    // 其余相对后缀按清单所在目录拼接
+    const suffix = route.suffix || ''
+    const upstreamUrl = route.absoluteUrl || (suffix && suffix !== target.filename ? `${target.base}${encodeURI(suffix.replace(/^\/+/, ''))}` : target.url)
+    const headers: Record<string, string> = {}
+    if (target.referer) headers.referer = target.referer
+    if (target.userAgent) headers['user-agent'] = target.userAgent
+    let upstreamHost = ''
+    try { upstreamHost = new URL(upstreamUrl).host } catch { /* upstreamUrl 恒为合法 http(s) 地址 */ }
+    // Cookie 只回填给注册时的同一主机，避免把签名域的会话 Cookie 带去第三方 CDN
+    if (target.cookie && upstreamHost === target.host) headers.cookie = target.cookie
+    const range = request.headers.range
+    if (range) headers.range = range
+    // 清单引用的本地化改写器：纯相对保持原样（本地相对解析天然成立）；与注册目录同源之下转纯相对；
+    // 其余（跨目录/跨域 CDN）内嵌完整上游地址生成 /pu 代理地址，回源头仍继承本目标
+    const localize = (reference: string): string => {
+      if (isRelativeReference(reference)) return reference
+      const resolved = resolveReference(reference, upstreamUrl)
+      if (!resolved) return reference
+      if (resolved.startsWith(target.base)) return resolved.slice(target.base.length)
+      return `/pu/${this.streamToken}/${route.id}/${encodeUpstreamUrl(resolved)}`
+    }
+    let client: ReturnType<typeof net.request>
+    try { client = net.request({ method: 'GET', url: upstreamUrl }) } catch (error) {
+      logger.warn('proxy', `上游请求创建失败：${getErrorMessage(error)}（${upstreamUrl}）`)
+      response.writeHead(502, cors); response.end('Upstream fetch failed'); return
+    }
+    // 连接阶段限时：15s 没等到响应头视为不可达；正文流式传输不设总时限，由客户端断开兜底中止
+    const connectTimer = setTimeout(() => { try { client.abort() } catch { /* 已结束 */ } }, 15000)
+    client.on('response', (upstream) => {
+      clearTimeout(connectTimer)
+      const headersOut: Record<string, string> = { ...cors, 'content-type': 'application/octet-stream' }
+      for (const name of ['content-type', 'content-length', 'accept-ranges', 'content-range']) {
+        const value = upstream.headers[name]
+        if (value) headersOut[name] = Array.isArray(value) ? value.join(', ') : String(value)
+      }
+      // 清单响应整体缓冲后重写（清单都很小）；已压缩的响应无法按文本重写，只能原样透传（我们不请求压缩，此为兜底）
+      const compressed = Boolean(upstream.headers['content-encoding'])
+      const isManifest = !compressed && (/mpegurl/i.test(headersOut['content-type'] || '') || /\.m3u8$/i.test(upstreamUrl.split(/[?#]/)[0]))
+      if (isManifest) delete headersOut['content-length']
+      try { response.writeHead(upstream.statusCode || 502, headersOut) } catch { /* 已断开 */ return }
+      upstream.on('error', () => { try { response.destroy() } catch { /* 已断开 */ } })
+      // 播放器 seek 会中断上一个请求：中止上游连接，避免挂着的连接堆积
+      response.on('close', () => { try { client.abort() } catch { /* 已结束 */ } })
+      if (!isManifest) {
+        // IncomingMessage 运行时实现 Node Readable 接口（Electron 文档），仅类型未声明
+        ;(upstream as unknown as import('stream').Readable).pipe(response)
+        return
+      }
+      const chunks: Buffer[] = []
+      upstream.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
+      upstream.on('end', () => {
+        try { response.end(rewriteHlsManifest(Buffer.concat(chunks).toString('utf8'), localize)) } catch { /* 已断开 */ }
+      })
+    })
+    client.on('error', (error) => {
+      clearTimeout(connectTimer)
+      logger.warn('proxy', `上游请求失败：${getErrorMessage(error)}（${upstreamUrl}）`)
+      if (!response.headersSent) { response.writeHead(502, cors); response.end('Upstream fetch failed') } else { try { response.destroy() } catch { /* 已断开 */ } }
+    })
+    client.end()
+  }
   private serveFileRange(request: IncomingMessage, response: ServerResponse, path: string, cors: Record<string, string>) {
     let size: number
     try { size = statSync(path).size } catch { response.writeHead(404, cors); response.end('File not ready'); return }
@@ -1704,6 +1809,7 @@ class TorrentEngine {
     this.serverPort = 0
     this.statuses.clear(); this.gidHashes.clear(); this.metadataGids.clear(); this.callbacks.clear()
     this.localMedia.clear()
+    this.proxyTargets.clear()
     this.process = null
   }
 }

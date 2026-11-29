@@ -6,25 +6,28 @@ import DownloadsPanel from './components/DownloadsPanel'
 import Settings from './components/Settings'
 import ErrorBoundary from './components/ErrorBoundary'
 import AppIcon from './components/AppIcon'
-import type { GlobalStat, Language, LocalMediaEntry, PlaylistEntry, ThemeMode, TorrentStatus, TorrentFileInfo } from './types'
+import BrowserPage from './components/BrowserPage'
+import type { GlobalStat, Language, LocalMediaEntry, PlaylistEntry, SniffedMedia, ThemeMode, TorrentStatus, TorrentFileInfo } from './types'
 import { LOCAL_MEDIA_HASH } from './types'
 import { applyTheme, watchSystemTheme } from './services/theme'
 import { setLanguage as applyLanguage, t } from './services/i18n'
 import { formatSpeed, localEntryToFile, LOCAL_MEDIA_FILE_RE } from './services/task-meta'
 import { buildPlaylist } from './services/playlist'
+import { sniffedMime } from './services/sniffed-media'
 import { startPeopleAnalysis } from './services/people-runtime'
 import { personFilterKey } from './services/people'
 import { PeoplePage } from './components/PeoplePage'
 
-type ViewMode = 'home' | 'player' | 'people' | 'settings'
+type ViewMode = 'home' | 'player' | 'browser' | 'people' | 'settings'
 // 任务列表固定按名称排序；返回新数组避免原地排序改变身份
 const sortStatuses = (list: TorrentStatus[]) => [...list].sort((a, b) => a.name.localeCompare(b.name))
 // 侧边栏图标统一规格：20 视图框、1.5 描边、圆角连接，颜色跟随 currentColor
 const navIconProps = { width: 18, height: 18, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true } as const
-// 导航只剩首页（含媒体库）与设置；下载收进右下角浮层（DownloadsPanel 自带 FAB）
+// 导航：首页（含媒体库）/ 浏览（内嵌网页嗅探）/ 人物 / 设置；下载收进浮层（DownloadsPanel 自带 FAB）
 const navItems: Array<{ key: ViewMode; labelKey: string; icon: React.ReactNode }> = [
   { key: 'home', labelKey: 'nav.home', icon: <svg {...navIconProps}><path d="M3.5 8.5L10 3l6.5 5.5V16a1 1 0 01-1 1h-3.5v-4.5h-4V17H4.5a1 1 0 01-1-1z" /></svg> },
   { key: 'people', labelKey: 'nav.people', icon: <svg {...navIconProps}><circle cx="10" cy="7" r="2.9" /><path d="M4.5 16.5c.9-2.9 3-4.2 5.5-4.2s4.6 1.3 5.5 4.2" /></svg> },
+  { key: 'browser', labelKey: 'nav.browse', icon: <svg {...navIconProps}><circle cx="10" cy="10" r="6.5" /><path d="M3.5 10h13M10 3.5c2.6 1.9 2.6 11.1 0 13M10 3.5c-2.6 1.9-2.6 11.1 0 13" /></svg> },
   { key: 'settings', labelKey: 'nav.settings', icon: <svg {...navIconProps}><path d="M3 5.5h14M3 10h14M3 14.5h14" /><circle cx="8" cy="5.5" r="1.8" fill="currentColor" stroke="none" /><circle cx="13" cy="10" r="1.8" fill="currentColor" stroke="none" /><circle cx="7" cy="14.5" r="1.8" fill="currentColor" stroke="none" /></svg> }
 ]
 
@@ -36,6 +39,8 @@ const App: React.FC = () => {
   const [torrents, setTorrents] = useState<TorrentStatus[]>([])
   const [selectedHash, setSelectedHash] = useState<string | null>(null)
   const [playingFile, setPlayingFile] = useState<TorrentFileInfo | null>(null)
+  // 播放器的来路视图：退出播放时回到进入前的页面（浏览嗅探进来的回「浏览」，其余回首页）
+  const [playerOrigin, setPlayerOrigin] = useState<ViewMode>('home')
   // 本地视频库（引用磁盘文件，不经下载任务）：列表持久化在主进程，这里只做缓存
   const [localLibrary, setLocalLibrary] = useState<LocalMediaEntry[]>([])
   // 侧边栏折叠：点击品牌区切换，偏好持久化（与媒体库视图偏好一致）
@@ -156,7 +161,8 @@ const App: React.FC = () => {
   // 本地视频模式：播放列表就是本地库（按名称自然排序）
   const localFiles = useMemo(() => localLibrary.map(localEntryToFile).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), [localLibrary])
   const localPlaylist = useMemo(() => localFiles.map((file) => ({ infoHash: LOCAL_MEDIA_HASH, file, torrentName: t('app.localPlaylistName') })), [localFiles])
-  const playlist = localPlaylist.length ? localPlaylist : buildPlaylist(torrents, selectedTorrent && playingFile ? { infoHash: selectedTorrent.infoHash, file: playingFile, torrentName: selectedTorrent.name } : null)
+  // 远端嗅探播放没有播放列表（显式给空，避免残留本地库列表被误切集）
+  const playlist = playingFile?.remote ? [] : localPlaylist.length ? localPlaylist : buildPlaylist(torrents, selectedTorrent && playingFile ? { infoHash: selectedTorrent.infoHash, file: playingFile, torrentName: selectedTorrent.name } : null)
   const activeCount = torrents.filter((torrent) => torrent.status === 'downloading' || torrent.status === 'connecting').length
   // 解析中任务的实时状态：从全局任务列表派生（onStatusUpdate 推送与轮询都汇入 torrents）
   const parsingTask = useMemo(() => parsingHash ? torrents.find((torrent) => torrent.infoHash === parsingHash) ?? null : null, [parsingHash, torrents])
@@ -174,6 +180,7 @@ const App: React.FC = () => {
   const startPlay = useCallback(async (status: TorrentStatus, file: TorrentFileInfo) => {
     setSelectedHash(status.infoHash)
     setPlayingFile(file)
+    setPlayerOrigin('home')
     setViewMode('player')
     setDownloadsOpen(false)
     const result = await ipc.downloadTorrent(status.infoHash, [file.path])
@@ -206,6 +213,7 @@ const App: React.FC = () => {
       if (!added.length) return
       setSelectedHash(null)
       setPlayingFile(added[0])
+      setPlayerOrigin('home')
       setViewMode('player')
       setDownloadsOpen(false)
     } catch (error) { setLoadError(error instanceof Error ? error.message : t('app.localPickFailed')) }
@@ -218,9 +226,32 @@ const App: React.FC = () => {
   const playLocalEntry = useCallback((entry: LocalMediaEntry) => {
     setSelectedHash(null)
     setPlayingFile(localEntryToFile(entry))
+    setPlayerOrigin('home')
     setViewMode('player')
     setDownloadsOpen(false)
   }, [])
+  // ── 浏览嗅探 → 实时播放 / 下载 ──────────────────────────────
+  // 播放器接管嗅探流：合成远端文件条目（path 存 URL，进度键 = ('', url)，天然按链接区分）
+  const playSniffed = useCallback((item: SniffedMedia) => {
+    setSelectedHash(null)
+    setPlayingFile({
+      name: item.name || item.url,
+      path: item.url,
+      size: 0,
+      completed: 0,
+      type: 'video',
+      remote: { url: item.url, kind: item.kind, mimeType: sniffedMime(item), referer: item.referer, userAgent: item.userAgent, cookie: item.cookie }
+    })
+    setPlayerOrigin('browser')
+    setDownloadsOpen(false)
+    setViewMode('player')
+  }, [])
+  // 嗅探结果加入下载：classifyInput 已按 hls/直链/网页自动分流（网页走 yt-dlp 探测下载）
+  const addSniffedTask = useCallback(async (item: SniffedMedia) => {
+    const result = await ipc.addTask(item.url).catch(() => null)
+    if (result?.success) await refreshStatuses()
+    return !!result?.success
+  }, [refreshStatuses])
   // 移除引用：默认只删记录；deleteFile=true 时连磁盘文件一起删（移入回收站），失败要提示
   const removeLocalEntry = useCallback(async (entry: LocalMediaEntry, deleteFile = false) => {
     const result = await ipc.removeLocalMedia(entry.path, deleteFile).catch(() => null)
@@ -264,7 +295,7 @@ const App: React.FC = () => {
   }, [selectedHash, refreshStatuses])
   const downloadParsedTask = useCallback(async (status: TorrentStatus, filePaths?: string[]) => { const result = await ipc.downloadTorrent(status.infoHash, filePaths); if (!result.success) { setLoadError(result.error || '开始下载失败'); return }; await refreshStatuses(); setDownloadsOpen(true) }, [refreshStatuses])
   // 首页 = 影院化媒体库（hero/海报行 + FileList 库视图）；设置与播放器仍为独立视图，其余情况一律回落首页
-  const content = <ErrorBoundary>{loading ? <div className="page-center"><div className="loading-spinner" /><span>{t('shell.connecting')}</span></div> : viewMode === 'settings' ? <Settings theme={themeMode} onThemeChange={changeTheme} language={language} onLanguageChange={changeLanguage} /> : viewMode === 'people' ? <PeoplePage onOpenPerson={openPersonInLibrary} onOpenSettings={() => setViewMode('settings')} /> : viewMode === 'player' && playingFile && (selectedTorrent || playingFile.localPath) ? <Suspense fallback={<div className="page-center"><div className="loading-spinner" /><span>{t('shell.loadingPlayer')}</span></div>}><Player infoHash={playingFile.localPath ? LOCAL_MEDIA_HASH : selectedTorrent?.infoHash || ''} file={playingFile} subtitles={attachableSubtitles} playlist={playlist} onSelectFile={(entry) => void playEntry(entry)} onBack={() => { setPlayingFile(null); setViewMode('home') }} /></Suspense> : <Home parsingTask={parsingTask} onParsingChange={setParsingHash} onTorrentAdded={added} onPlayFile={playParsedFile} onDownload={(status, filePaths) => void downloadParsedTask(status, filePaths)} onQuickDownload={() => { void refreshStatuses(); setDownloadsOpen(true) }} onDropMedia={(paths) => void importAndPlay(paths)} torrents={torrents} selectedTorrent={selectedTorrent} localLibrary={localLibrary} onSelectTorrent={selectTorrent} onResumeTorrent={(item, file) => void startPlay(item, file)} onDetailFilePlay={(file) => { if (selectedTorrent) void startPlay(selectedTorrent, file) }} onRemove={(torrent, destroy) => void removeTorrent(torrent, destroy)} onCloseDetail={() => setSelectedHash(null)} onImportLocal={() => void importLocal()} onPlayLocalFile={playLocalEntry} onRemoveLocal={(entry, deleteFile) => void removeLocalEntry(entry, deleteFile)} onRefreshLocal={() => void refreshLocalLibrary()} />}</ErrorBoundary>
-  return <div className="app-shell" onDragOver={onShellDragOver} onDrop={onShellDrop}><aside className={`app-sidebar ${collapsed ? 'is-collapsed' : ''}`}><button className="brand" onClick={toggleCollapsed} title={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-expanded={!collapsed}><AppIcon className="brand-mark" decorative /><span className="brand-name">BT<span>Viewer</span></span><span className="brand-toggle" aria-hidden="true">‹</span></button><nav className="main-nav">{navItems.map((item) => <button key={item.key} className={`nav-item ${(viewMode === item.key || (viewMode === 'player' && item.key === 'home')) ? 'is-active' : ''}`} onClick={() => setViewMode(item.key)}><span className="nav-icon">{item.icon}</span><span className="nav-label">{t(item.labelKey)}</span></button>)}</nav><div className="sidebar-bottom"><span className="online-dot" />{!collapsed && (globalStat && (globalStat.downloadSpeed > 0 || globalStat.uploadSpeed > 0) ? <span className="global-speed"><b>↓</b>{formatSpeed(globalStat.downloadSpeed)}<b>↑</b>{formatSpeed(globalStat.uploadSpeed)}</span> : <span>{t('shell.online')}</span>)}<button className={`limit-trigger ${speedLimit ? 'is-on' : ''}`} onClick={() => setLimitOpen((value) => !value)} title={t('shell.limitTitle')}>{speedLimit ? `${t('shell.limit')} ${speedLimit}` : t('shell.limit')}</button>{limitOpen && <div className="limit-popover"><div className="limit-popover-head">{t('shell.limitTitle')}<span>{speedLimit ? t('shell.limitCurrent', { value: speedLimit }) : t('shell.limitNone')}</span></div><div className="limit-presets">{[['', t('shell.limitOff')], ['1M', '1M'], ['3M', '3M'], ['5M', '5M'], ['10M', '10M']].map(([value, label]) => <button key={value || 'off'} className={speedLimit === value ? 'is-active' : ''} onClick={() => void applySpeedLimit(value)}>{label}</button>)}</div><small>{t('shell.limitHint')}</small></div>}</div></aside><main className="app-main"><header className="topbar"><div className="window-drag" /><div className="topbar-right"><div className="window-controls no-drag"><button onClick={() => void ipc.minimizeWindow()} aria-label={t('shell.minimize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10" stroke="currentColor" strokeWidth="1" /></svg></button><button onClick={() => void ipc.toggleMaximizeWindow()} aria-label={t('shell.maximize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1" /></svg></button><button className="close-control" onClick={() => void ipc.closeWindow()} aria-label={t('shell.close')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeWidth="1" /></svg></button></div></div></header>{loadError && <div className="error-banner"><span>!</span>{loadError}<button onClick={() => setLoadError(null)}>×</button></div>}{clipboardInput && <div className="clipboard-banner"><span>⎘</span><span className="clipboard-text" title={clipboardInput}>{t('shell.clipboardDetected', { value: clipboardInput })}</span><button className="small-button" onClick={() => void acceptClipboardInput()}>{t('shell.addTask')}</button><button className="banner-dismiss" onClick={dismissClipboardInput} aria-label={t('shell.dismiss')}>×</button></div>}<section className="content-area">{content}</section></main><DownloadsPanel torrents={torrents} onRefresh={refreshStatuses} onSelect={selectTorrent} focusHash={focusHash} onFocusHandled={() => setFocusHash(null)} open={downloadsOpen} onOpenChange={setDownloadsOpen} globalStat={globalStat} activeCount={activeCount} visible={viewMode !== 'player'} /></div>
+  const content = <ErrorBoundary>{loading ? <div className="page-center"><div className="loading-spinner" /><span>{t('shell.connecting')}</span></div> : viewMode === 'settings' ? <Settings theme={themeMode} onThemeChange={changeTheme} language={language} onLanguageChange={changeLanguage} /> : viewMode === 'people' ? <PeoplePage onOpenPerson={openPersonInLibrary} onOpenSettings={() => setViewMode('settings')} /> : viewMode === 'browser' ? <BrowserPage onPlay={playSniffed} onAddTask={addSniffedTask} downloadsOpen={downloadsOpen} onToggleDownloads={() => setDownloadsOpen((value) => !value)} onBack={() => setViewMode('home')} /> : viewMode === 'player' && playingFile && (selectedTorrent || playingFile.localPath || playingFile.remote) ? <Suspense fallback={<div className="page-center"><div className="loading-spinner" /><span>{t('shell.loadingPlayer')}</span></div>}><Player infoHash={playingFile.localPath ? LOCAL_MEDIA_HASH : selectedTorrent?.infoHash || ''} file={playingFile} subtitles={attachableSubtitles} playlist={playlist} onSelectFile={(entry) => void playEntry(entry)} onBack={() => { setPlayingFile(null); setViewMode(playerOrigin) }} /></Suspense> : <Home parsingTask={parsingTask} onParsingChange={setParsingHash} onTorrentAdded={added} onPlayFile={playParsedFile} onDownload={(status, filePaths) => void downloadParsedTask(status, filePaths)} onQuickDownload={() => { void refreshStatuses(); setDownloadsOpen(true) }} onDropMedia={(paths) => void importAndPlay(paths)} torrents={torrents} selectedTorrent={selectedTorrent} localLibrary={localLibrary} onSelectTorrent={selectTorrent} onResumeTorrent={(item, file) => void startPlay(item, file)} onDetailFilePlay={(file) => { if (selectedTorrent) void startPlay(selectedTorrent, file) }} onRemove={(torrent, destroy) => void removeTorrent(torrent, destroy)} onCloseDetail={() => setSelectedHash(null)} onImportLocal={() => void importLocal()} onPlayLocalFile={playLocalEntry} onRemoveLocal={(entry, deleteFile) => void removeLocalEntry(entry, deleteFile)} onRefreshLocal={() => void refreshLocalLibrary()} />}</ErrorBoundary>
+  return <div className="app-shell" onDragOver={onShellDragOver} onDrop={onShellDrop}><aside className={`app-sidebar ${collapsed ? 'is-collapsed' : ''}`}><button className="brand" onClick={toggleCollapsed} title={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-expanded={!collapsed}><AppIcon className="brand-mark" decorative /><span className="brand-name">BT<span>Viewer</span></span><span className="brand-toggle" aria-hidden="true">‹</span></button><nav className="main-nav">{navItems.map((item) => <button key={item.key} className={`nav-item ${(viewMode === item.key || (viewMode === 'player' && item.key === 'home')) ? 'is-active' : ''}`} onClick={() => setViewMode(item.key)}><span className="nav-icon">{item.icon}</span><span className="nav-label">{t(item.labelKey)}</span></button>)}</nav><div className="sidebar-bottom"><span className="online-dot" />{!collapsed && (globalStat && (globalStat.downloadSpeed > 0 || globalStat.uploadSpeed > 0) ? <span className="global-speed"><b>↓</b>{formatSpeed(globalStat.downloadSpeed)}<b>↑</b>{formatSpeed(globalStat.uploadSpeed)}</span> : <span>{t('shell.online')}</span>)}<button className={`limit-trigger ${speedLimit ? 'is-on' : ''}`} onClick={() => setLimitOpen((value) => !value)} title={t('shell.limitTitle')}>{speedLimit ? `${t('shell.limit')} ${speedLimit}` : t('shell.limit')}</button>{limitOpen && <div className="limit-popover"><div className="limit-popover-head">{t('shell.limitTitle')}<span>{speedLimit ? t('shell.limitCurrent', { value: speedLimit }) : t('shell.limitNone')}</span></div><div className="limit-presets">{[['', t('shell.limitOff')], ['1M', '1M'], ['3M', '3M'], ['5M', '5M'], ['10M', '10M']].map(([value, label]) => <button key={value || 'off'} className={speedLimit === value ? 'is-active' : ''} onClick={() => void applySpeedLimit(value)}>{label}</button>)}</div><small>{t('shell.limitHint')}</small></div>}</div></aside><main className="app-main"><header className="topbar"><div className="window-drag" /><div className="topbar-right"><div className="window-controls no-drag"><button onClick={() => void ipc.minimizeWindow()} aria-label={t('shell.minimize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10" stroke="currentColor" strokeWidth="1" /></svg></button><button onClick={() => void ipc.toggleMaximizeWindow()} aria-label={t('shell.maximize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1" /></svg></button><button className="close-control" onClick={() => void ipc.closeWindow()} aria-label={t('shell.close')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeWidth="1" /></svg></button></div></div></header>{loadError && <div className="error-banner"><span>!</span>{loadError}<button onClick={() => setLoadError(null)}>×</button></div>}{clipboardInput && <div className="clipboard-banner"><span>⎘</span><span className="clipboard-text" title={clipboardInput}>{t('shell.clipboardDetected', { value: clipboardInput })}</span><button className="small-button" onClick={() => void acceptClipboardInput()}>{t('shell.addTask')}</button><button className="banner-dismiss" onClick={dismissClipboardInput} aria-label={t('shell.dismiss')}>×</button></div>}<section className="content-area">{content}</section></main><DownloadsPanel torrents={torrents} onRefresh={refreshStatuses} onSelect={selectTorrent} focusHash={focusHash} onFocusHandled={() => setFocusHash(null)} open={downloadsOpen} onOpenChange={setDownloadsOpen} globalStat={globalStat} activeCount={activeCount} visible={viewMode !== 'player' && viewMode !== 'browser'} /></div>
 }
 export default App

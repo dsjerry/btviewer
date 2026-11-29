@@ -785,3 +785,63 @@ html[data-theme='light'] .download-status.parsing span{background:#8a6d1f}
 .player-stage .video-js .vjs-btv-stereo .vjs-menu li.vjs-btv-stereo-group{background:transparent;color:var(--text-dim);font-family:'DM Mono',monospace;font-size:10px;letter-spacing:1.2px;text-transform:none;line-height:2em;margin:6px 8px 2px;padding:0;border-top:1px solid var(--glass-border);cursor:default}
 .player-stage .video-js .vjs-btv-stereo .vjs-menu li.vjs-btv-stereo-group:hover{background:transparent}
 @media (prefers-reduced-transparency: reduce){.player-stage .video-js .vjs-control-bar,.player-stage .video-js .vjs-menu-button-popup .vjs-menu{backdrop-filter:none;-webkit-backdrop-filter:none;background:#1d2017}}
+
+/* ── 浏览页（内嵌网页 + 媒体嗅探） ──────────────────────────────
+   WebContentsView 渲染在所有 DOM 之上：.browser-viewport 只做占位（主进程按它的 bounds 摆网页），
+   嗅探面板靠「压缩视口宽度」与网页并排展示；任何 DOM 都不能指望盖在网页上 */
+.browser-page{display:flex;flex-direction:column;height:100%;background:var(--bg)}
+.browser-toolbar{display:flex;align-items:center;gap:6px;padding:8px 14px;border-bottom:1px solid var(--border-topbar)}
+.browser-tool{position:relative;display:grid;place-items:center;flex:none;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--text-label)}
+.browser-tool:hover{color:var(--text);background:var(--bg-hover)}
+.browser-tool.is-active{color:var(--nav-active-text);background:var(--bg-accent-active)}
+.browser-url-form{flex:1;min-width:0}
+.browser-url{width:100%;padding:7px 12px;border:1px solid var(--border-input);border-radius:7px;background:var(--bg-search);color:var(--text-input);font:12px 'DM Mono',monospace;outline:0}
+.browser-url:focus{border-color:var(--border-focus)}
+.browser-loading{flex:none;color:var(--text-dim2);font:11px 'DM Mono',monospace;white-space:nowrap}
+.browser-sniff-badge{position:absolute;top:-5px;right:-5px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--accent);color:var(--text-on-accent);font:10px/16px 'DM Mono',monospace;text-align:center}
+.browser-body{flex:1;display:flex;min-height:0}
+.browser-viewport{position:relative;flex:1;min-width:0;background:#000}
+/* 空白标签的起始页：品牌 + 书签快捷入口（WebContentsView 未创建时 DOM 可见） */
+.browser-start{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;background:var(--bg);color:var(--text-empty);text-align:center}
+.browser-start-mark{width:64px;height:64px;border-radius:16px;opacity:.9}
+.browser-start-hint{max-width:440px;margin:0;font-size:13px;line-height:1.7}
+.browser-start-links{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;max-width:560px}
+.browser-start-link{display:grid;gap:2px;max-width:160px;padding:12px 14px;border:1px solid var(--border-card);border-radius:10px;background:var(--bg-card);color:var(--text);text-align:left}
+.browser-start-link:hover{border-color:var(--border-focus)}
+.browser-start-link .browser-bookmark-host{color:var(--text-dim3)}
+.browser-sniff-panel{display:flex;flex-direction:column;flex:none;width:300px;border-left:1px solid var(--border-topbar);background:var(--bg-card);overflow-y:auto}
+.browser-sniff-head{display:flex;align-items:center;gap:8px;padding:14px 14px 0}
+.browser-sniff-title{flex:1;min-width:0;color:var(--text);font-size:13px;font-weight:600}
+.browser-sniff-count{padding:1px 7px;border:1px solid var(--border-accent-soft);border-radius:9px;color:var(--accent-text);font:11px 'DM Mono',monospace}
+.browser-sniff-hint{margin:8px 14px 0;color:var(--text-note2);font-size:11px;line-height:1.6}
+.browser-sniff-list{display:grid;gap:10px;margin:0;padding:12px 14px;list-style:none}
+.browser-sniff-item{display:grid;gap:8px;padding:12px;border:1px solid var(--border-card);border-radius:8px;background:var(--bg)}
+.browser-sniff-meta{display:flex;align-items:center;gap:8px;min-width:0}
+.browser-sniff-kind{flex:none;padding:2px 6px;border:1px solid var(--border-accent-soft);border-radius:4px;color:var(--accent-text);font:10px 'DM Mono',monospace;text-transform:uppercase}
+.browser-sniff-name{overflow:hidden;min-width:0;color:var(--text);font-size:13px;text-overflow:ellipsis;white-space:nowrap}
+.browser-sniff-warning,.browser-sniff-notice{color:var(--text-note2);font-size:11px;line-height:1.5}
+.browser-sniff-notice{color:var(--text-success)}
+.browser-sniff-actions{display:flex;gap:6px}
+.browser-sniff-actions .small-button{flex:1;justify-content:center;text-align:center;padding:6px 4px}
+
+/* ── 浏览页：标签条 / 书签 / 时长 ─────────────────────────────── */
+.browser-tabs{display:flex;align-items:center;gap:4px;padding:6px 10px 0;overflow-x:auto;scrollbar-width:none}
+.browser-tabs::-webkit-scrollbar{display:none}
+.browser-tab{display:flex;align-items:center;gap:6px;flex:none;max-width:200px;padding:6px 8px 6px 11px;border:1px solid transparent;border-radius:8px 8px 0 0;background:transparent;color:var(--text-label);cursor:pointer}
+.browser-tab:hover{color:var(--text);background:var(--bg-hover)}
+.browser-tab.is-active{color:var(--text);background:var(--bg-card);border-color:var(--border-topbar);border-bottom-color:var(--bg-card)}
+.browser-tab-title{display:flex;align-items:center;gap:6px;overflow:hidden;min-width:0;font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+.browser-tab-spinner{flex:none;width:9px;height:9px;border:1.5px solid var(--border-btn);border-top-color:var(--accent);border-radius:50%;animation:btv-spin .8s linear infinite}
+@keyframes btv-spin{to{transform:rotate(360deg)}}
+.browser-tab-close{flex:none;display:grid;place-items:center;width:16px;height:16px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--text-dim3);font-size:13px;line-height:1}
+.browser-tab-close:hover{color:var(--text);background:var(--bg-hover)}
+.browser-tab-new{flex:none;display:grid;place-items:center;width:24px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-label);font-size:15px}
+.browser-tab-new:hover{color:var(--text);background:var(--bg-hover)}
+.browser-tool.is-bookmarked{color:var(--accent-text)}
+.browser-tool:disabled{opacity:.4;cursor:default}
+.browser-tool:disabled:hover{color:var(--text-label);background:transparent}
+.browser-sniff-duration{flex:none;color:var(--text-time);font:11px 'DM Mono',monospace}
+.browser-bookmark-open{display:grid;gap:2px;min-width:0;padding:0;border:0;background:transparent;color:var(--text);text-align:left}
+.browser-bookmark-title{overflow:hidden;min-width:0;font-size:13px;text-overflow:ellipsis;white-space:nowrap}
+.browser-bookmark-host{overflow:hidden;min-width:0;color:var(--text-dim3);font:11px 'DM Mono',monospace;text-overflow:ellipsis;white-space:nowrap}
+.browser-bookmark-open:hover .browser-bookmark-title{color:var(--accent-text)}

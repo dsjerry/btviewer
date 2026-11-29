@@ -13,7 +13,44 @@ export interface TorrentFileInfo {
   selected?: boolean
   // 本地媒体（不经下载任务，直接播放磁盘文件）：值为文件绝对路径，播放器据此走流服务的 /local 路由
   localPath?: string
+  // 远端嗅探源（不经下载任务）：播放器据此走流服务的 /proxy 路由回源播放
+  remote?: ProxyTarget & { kind: SniffKind; mimeType?: string }
 }
+
+// ── 浏览嗅探（内嵌浏览页 + 实时播放） ──────────────────────────
+
+// 嗅探种类：hls/dash 清单、direct 直链（视频/音频）；unknown 表示判定为非媒体（不收录）
+export type SniffKind = 'hls' | 'dash' | 'direct' | 'unknown'
+
+// 嗅探到的媒体条目（主进程 webRequest 捕获后整表推送）
+export interface SniffedMedia {
+  url: string
+  kind: SniffKind
+  name: string
+  // 响应 content-type（嗅探时捕获，播放源类型兜底用）
+  contentType?: string
+  // 嗅探时捕获的请求上下文：播放时经 /proxy 回填，绕过 CDN 的 Referer/UA/Cookie 校验
+  referer?: string
+  userAgent?: string
+  cookie?: string
+  // 发现该媒体时的页面 URL（溯源展示）
+  pageUrl: string
+  at: number
+  // 媒体时长（秒）。HLS 清单在嗅探后异步拉取解析得出；直链/DASH 暂无
+  duration?: number
+}
+
+// 浏览页标签条状态（主进程推送；同一浏览会话的标签共用嗅探列表）
+export interface BrowseTab { id: string; url: string; title: string; loading: boolean }
+
+// 浏览书签（userData/bookmarks.json 持久化）
+export interface Bookmark { id: string; url: string; title: string; addedAt: number }
+
+// 远端流回源目标（/proxy/:id 注册表条目）：媒体 URL + 嗅探时捕获的请求头
+export interface ProxyTarget { url: string; referer?: string; userAgent?: string; cookie?: string }
+
+// 浏览视口的窗口内容坐标（渲染层 ResizeObserver 上报，主进程 setBounds 直用；CSS px = DIP）
+export interface BrowseBounds { x: number; y: number; width: number; height: number }
 
 // 本地媒体播放的合成任务哈希：进度存储与兼容转码用它复用同一套键，且不会与真实 infoHash 冲突
 export const LOCAL_MEDIA_HASH = 'local-media'

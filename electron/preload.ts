@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { SmartCollectionRules } from '../src/types'
+import type { BrowseBounds, ProxyTarget, SmartCollectionRules, SniffedMedia } from '../src/types'
 // 类型单一来源：接口定义在 src/services/ipc.ts，这里注解后方法签名不匹配会在编译期暴露
 import type { ElectronAPI } from '../src/services/ipc'
 import type { AiModelId, CompatProgressEvent, GlobalStat, TorrentStatus } from '../src/types'
@@ -122,6 +122,37 @@ const electronAPI: ElectronAPI = {
   saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke('settings:set', patch),
   openPath: (path: string) => ipcRenderer.invoke('shell:open-path', path),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
+  // ── 内嵌浏览 + 媒体嗅探 ──
+  browseNavigate: (input: string) => ipcRenderer.invoke('browse:navigate', input),
+  browseNewTab: (url?: string) => ipcRenderer.invoke('browse:new-tab', url),
+  browseCloseTab: (id: string) => ipcRenderer.invoke('browse:close-tab', id),
+  browseSelectTab: (id: string) => ipcRenderer.invoke('browse:select-tab', id),
+  browseBack: () => ipcRenderer.invoke('browse:back'),
+  browseForward: () => ipcRenderer.invoke('browse:forward'),
+  browseReload: () => ipcRenderer.invoke('browse:reload'),
+  browseStop: () => ipcRenderer.invoke('browse:stop'),
+  browseSetBounds: (bounds: BrowseBounds) => ipcRenderer.invoke('browse:set-bounds', bounds),
+  browseSetVisible: (visible: boolean) => ipcRenderer.invoke('browse:set-visible', visible),
+  browseClearSniffed: () => ipcRenderer.invoke('browse:clear-sniffed'),
+  browseGetState: () => ipcRenderer.invoke('browse:get-state'),
+  getProxyUrl: (target: ProxyTarget) => ipcRenderer.invoke('media:proxy-url', target),
+  bookmarksList: () => ipcRenderer.invoke('bookmarks:list'),
+  bookmarksAdd: (url: string, title: string) => ipcRenderer.invoke('bookmarks:add', url, title),
+  bookmarksRemove: (id: string) => ipcRenderer.invoke('bookmarks:remove', id),
+  onSniffedMedia: (callback: (list: SniffedMedia[]) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(Array.isArray(payload) ? (payload as SniffedMedia[]) : [])
+    ipcRenderer.on('browse:sniffed', listener)
+    return () => ipcRenderer.removeListener('browse:sniffed', listener)
+  },
+  onBrowseTabs: (callback: (state: { tabs: { id: string; url: string; title: string; loading: boolean }[]; activeId: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      const state = payload as { tabs?: unknown; activeId?: unknown } | null
+      const tabs = Array.isArray(state?.tabs) ? (state?.tabs as { id: string; url: string; title: string; loading: boolean }[]) : []
+      callback({ tabs, activeId: String(state?.activeId ?? '') })
+    }
+    ipcRenderer.on('browse:tabs', listener)
+    return () => ipcRenderer.removeListener('browse:tabs', listener)
+  },
   onStatusUpdate: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, status: unknown) => callback(status as TorrentStatus)
     ipcRenderer.on('torrent:status-update', listener)

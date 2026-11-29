@@ -1,10 +1,13 @@
-import type { AppSettings, BatchAddSummary, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, RatingEntry, SmartCollection, SmartCollectionRules, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
+import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
 import type { StereoMode } from './stereo3d'
 import type { DetectedFaceDraft, FaceView, PersonSummary } from './people'
 
 // capabilities：该平台能否一键安装，决定设置页显示「安装」按钮还是面向普通用户的说明
 export interface InstallCapabilities { ytdlp: boolean; ffmpeg: boolean; deno: boolean }
 export interface YtdlpCheck { available: boolean; path: string; ffmpegAvailable: boolean; jsRuntime: { name: string; path: string; version?: string } | null; capabilities?: InstallCapabilities }
+
+// 内嵌浏览页当前状态（切回浏览页时恢复标签条、地址栏与嗅探列表）
+export interface BrowseState { activeId: string; tabs: BrowseTab[]; list: SniffedMedia[] }
 
 // 运行日志（C5）：主进程解析好的日志行与文件清单
 export interface LogEntry { time: string; level: string; tag: string; message: string; raw: string }
@@ -103,6 +106,28 @@ export interface ElectronAPI {
   saveSettings: (patch: Partial<AppSettings>) => Promise<IPCResult<AppSettings>>
   openPath: (path: string) => Promise<IPCResult>
   openExternal: (url: string) => Promise<IPCResult>
+  // ── 内嵌浏览 + 媒体嗅探 ──
+  browseNavigate: (input: string) => Promise<IPCResult>
+  browseNewTab: (url?: string) => Promise<IPCResult>
+  browseCloseTab: (id: string) => Promise<IPCResult>
+  browseSelectTab: (id: string) => Promise<IPCResult>
+  browseBack: () => Promise<IPCResult>
+  browseForward: () => Promise<IPCResult>
+  browseReload: () => Promise<IPCResult>
+  browseStop: () => Promise<IPCResult>
+  browseSetBounds: (bounds: BrowseBounds) => Promise<IPCResult>
+  browseSetVisible: (visible: boolean) => Promise<IPCResult>
+  browseClearSniffed: () => Promise<IPCResult>
+  browseGetState: () => Promise<IPCResult<BrowseState>>
+  // 嗅探播放的回源代理地址（流服务 /proxy/:id，token 鉴权与 /stream 一致）
+  getProxyUrl: (target: ProxyTarget) => Promise<IPCResult<string>>
+  // 浏览书签
+  bookmarksList: () => Promise<IPCResult<Bookmark[]>>
+  bookmarksAdd: (url: string, title: string) => Promise<IPCResult<Bookmark[]>>
+  bookmarksRemove: (id: string) => Promise<IPCResult<Bookmark[]>>
+  onSniffedMedia: (callback: (list: SniffedMedia[]) => void) => () => void
+  // 标签条整表推送（url/title/loading 变化都走这里；地址栏取 activeId 对应项）
+  onBrowseTabs: (callback: (state: { tabs: BrowseTab[]; activeId: string }) => void) => () => void
   onStatusUpdate: (callback: (status: TorrentStatus) => void) => () => void
   onOpenInput: (callback: (input: string) => void) => () => void
   onOpenMedia: (callback: (paths: string[]) => void) => () => void
@@ -234,6 +259,24 @@ export const ipc: ElectronAPI = {
   saveSettings: (patch) => getElectronAPI().saveSettings(patch),
   openPath: (path) => getElectronAPI().openPath(path),
   openExternal: (url) => getElectronAPI().openExternal(url),
+  browseNavigate: (input) => getElectronAPI().browseNavigate(input),
+  browseNewTab: (url) => getElectronAPI().browseNewTab(url),
+  browseCloseTab: (id) => getElectronAPI().browseCloseTab(id),
+  browseSelectTab: (id) => getElectronAPI().browseSelectTab(id),
+  browseBack: () => getElectronAPI().browseBack(),
+  browseForward: () => getElectronAPI().browseForward(),
+  browseReload: () => getElectronAPI().browseReload(),
+  browseStop: () => getElectronAPI().browseStop(),
+  browseSetBounds: (bounds) => getElectronAPI().browseSetBounds(bounds),
+  browseSetVisible: (visible) => getElectronAPI().browseSetVisible(visible),
+  browseClearSniffed: () => getElectronAPI().browseClearSniffed(),
+  browseGetState: () => getElectronAPI().browseGetState(),
+  getProxyUrl: (target) => getElectronAPI().getProxyUrl(target),
+  bookmarksList: () => getElectronAPI().bookmarksList(),
+  bookmarksAdd: (url, title) => getElectronAPI().bookmarksAdd(url, title),
+  bookmarksRemove: (id) => getElectronAPI().bookmarksRemove(id),
+  onSniffedMedia: (callback) => getElectronAPI().onSniffedMedia(callback),
+  onBrowseTabs: (callback) => getElectronAPI().onBrowseTabs(callback),
   onStatusUpdate: (callback) => getElectronAPI().onStatusUpdate(callback),
   onOpenInput: (callback) => getElectronAPI().onOpenInput(callback),
   onOpenMedia: (callback) => getElectronAPI().onOpenMedia(callback),

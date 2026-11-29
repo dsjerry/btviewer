@@ -3,17 +3,25 @@
 // 拆出来的目的：流服务是安全边界（token 鉴权 + 目录越界拦截），必须能被穷举单测。
 
 import { isAbsolute, relative, resolve } from 'path'
+import { decodeUpstreamUrl } from './hls-manifest'
 
 export interface StreamRoute {
   // 路由种类；'unknown' 表示不认识的路径（404）
-  kind: 'stream' | 'subtitle' | 'compat' | 'local' | 'unknown'
-  // stream/subtitle：任务哈希；compat：转码会话 id；local：本地媒体注册 id
+  kind: 'stream' | 'subtitle' | 'compat' | 'local' | 'proxy' | 'unknown'
+  // stream/subtitle：任务哈希；compat：转码会话 id；local：本地媒体注册 id；proxy：远端回源目标 id
   id: string
   // stream/subtitle：aria2 的文件序号
   fileIndex?: string
+  // proxy：路径内嵌 token。HLS 播放器解析清单内相对地址时按 URL 规范会丢掉 query，
+  // token 必须放在路径里才能随分片/变体子请求传回来
+  token?: string
+  // proxy：相对后缀（清单文件名，或清单内解析出的相对分片/变体地址，已百分号解码）
+  suffix?: string
+  // proxy：/pu 路由内嵌的完整上游地址（清单重写产生的跨目录/跨域子资源引用）
+  absoluteUrl?: string
 }
 
-// 只认这四种路径；其余一律 unknown（不落盘、不读状态）
+// 只认这些路径；其余一律 unknown（不落盘、不读状态）
 export function parseStreamRoute(pathname: string): StreamRoute {
   const compat = /^\/compat\/([^/]+)$/.exec(pathname)
   if (compat) return { kind: 'compat', id: decodePart(compat[1]) }
@@ -23,6 +31,14 @@ export function parseStreamRoute(pathname: string): StreamRoute {
   if (subtitle) return { kind: 'subtitle', id: decodePart(subtitle[1]), fileIndex: subtitle[2] }
   const local = /^\/local\/([0-9a-f]+)$/.exec(pathname)
   if (local) return { kind: 'local', id: local[1] }
+  const proxy = /^\/p\/([0-9a-f]+)\/([0-9a-f]+)\/(.+)$/.exec(pathname)
+  if (proxy) return { kind: 'proxy', id: proxy[2], token: proxy[1], suffix: decodePart(proxy[3]) }
+  const proxyAbs = /^\/pu\/([0-9a-f]+)\/([0-9a-f]+)\/([A-Za-z0-9_-]+)$/.exec(pathname)
+  if (proxyAbs) {
+    const absolute = decodeUpstreamUrl(proxyAbs[3])
+    if (!absolute) return { kind: 'unknown', id: '' }
+    return { kind: 'proxy', id: proxyAbs[2], token: proxyAbs[1], absoluteUrl: absolute }
+  }
   return { kind: 'unknown', id: '' }
 }
 

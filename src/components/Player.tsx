@@ -561,7 +561,7 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       // 流服务带 CORS 头：声明 anonymous 后 canvas 不被污染，截屏/录制才能拿到画面
       element.setAttribute('crossorigin', 'anonymous')
       containerRef.current.replaceChildren(element)
-      const source = { src: streamUrl, type: getMime(file.name) }
+      const source = { src: streamUrl, type: file.remote?.mimeType || getMime(file.name) }
       // playbackRates 会让 video.js 在控制条自动挂上倍速菜单按钮；
       // fill（而非 fluid）：播放器盒子固定为容器大小，fluid 会按片源宽高比注入 padding-top
       // 把控制条顶出可视区（3D 全景 1:1 / 竖幅片源必现）
@@ -656,6 +656,15 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
         recovering = true
         void (async () => {
           try {
+            // 远端在线播放没有「等数据落盘」的概念：出错即给准确文案（分片过期 / 编码不支持 / 源站拦截），
+            // 不能套用下载任务的「探测到 ready → 编码不支持」判定——清单 URL 恒为 200，分片错误会被误判
+            if (fileRef.current.remote) {
+              const state = await probeStream(streamUrl, controller.signal)
+              if (!active) return
+              setLoading(false)
+              setError(t(state === 'ready' ? 'player.remotePlaybackError' : 'player.remoteStreamError'))
+              return
+            }
             const deadline = Date.now() + 300_000
             while (active && Date.now() < deadline) {
               const state = await probeStream(streamUrl, controller.signal)
@@ -732,16 +741,33 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
 
     const init = async () => {
       try {
+        // 远端嗅探源走 /proxy 回源（回填嗅探到的 Referer/UA/Cookie，同源保住截图/录制）；
         // 本地媒体走 /local 注册路由；下载任务走 /stream（同一套 token 与 Range 行为）
-        const streamUrl = file.localPath ? await ipc.getLocalMediaUrl(file.localPath) : await ipc.getStreamUrl(infoHash, file.path)
+        let streamUrl: string
+        if (file.remote) {
+          const result = await ipc.getProxyUrl(file.remote)
+          if (!result.success || !result.data) throw new Error(result.error || t('player.remoteStreamError'))
+          streamUrl = result.data
+        } else {
+          streamUrl = file.localPath ? await ipc.getLocalMediaUrl(file.localPath) : await ipc.getStreamUrl(infoHash, file.path)
+        }
         if (!active) return
         // 播放前必须确保任务真的在下载：媒体库里的任务可能处于「未开始/已暂停」状态
         // （磁力解析完默认 pause-metadata，用户没有点过下载），此时流服务只会一直 404。
-        if (!file.localPath) {
+        if (!file.localPath && !file.remote) {
           await ipc.resumeTorrent(infoHash).catch(() => undefined)
         }
         // 起播优先：先让引擎优先下载文件头尾（MP4 的 moov 可能在尾部），再等数据就绪
-        prioritizeStream(0, 0)
+        if (!file.remote) prioritizeStream(0, 0)
+        if (file.remote) {
+          // 远端源无需等待下载：单次探活（Range 0-0），失败给专属文案（源站校验 Referer / 链接过期）
+          const state = await probeStream(streamUrl, controller.signal)
+          if (!active) return
+          if (state !== 'ready') { setLoading(false); setError(t('player.remoteStreamError')); return }
+          setStatusText(t('player.preparing'))
+          attach(streamUrl)
+          return
+        }
         // 边下边播：请求的字节还没下载时流服务返回 404，先等就绪再挂载（避免一次 404 就报错）。
         // 文案要说清「这是边下边播」，否则用户会以为是单独的下载任务在卡着。
         let waitedMs = 0
@@ -789,7 +815,7 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       playerRef.current?.dispose()
       playerRef.current = null
     }
-  }, [infoHash, file.path, file.name, file.localPath, file.type])
+  }, [infoHash, file.path, file.name, file.localPath, file.remote, file.type])
 
   // 兼容播放：转码完成后把播放器源换成 /compat/<id>（同一套 Range 流服务，可拖动）
   const loadCompatSource = useCallback(async (id: string) => {
@@ -1028,7 +1054,7 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     } finally { setProbingAudio(false) }
   }
 
-  return <div className="player-page"><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-badge" title={t('player.gestureBadgeTitle')}>● {t('player.gestureBadge')}</span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={() => setSubtitleOpen((value) => !value)} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={() => setExtrasOpen((value) => !value)} title={t('player.extrasTitle')}>{t('player.extras')}</button><button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>{extrasOpen && <div className="subtitle-panel extras-panel">
+  return <div className="player-page"><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-badge" title={t('player.gestureBadgeTitle')}>● {t('player.gestureBadge')}</span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={() => setSubtitleOpen((value) => !value)} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={() => setExtrasOpen((value) => !value)} title={t('player.extrasTitle')}>{t('player.extras')}</button>{!file.remote && <button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>}{extrasOpen && <div className="subtitle-panel extras-panel">
   <div className="subtitle-panel-head"><span>{t('player.settings')}</span><button className="subtitle-close" onClick={() => setExtrasOpen(false)} aria-label={t('player.closeSettings')}>×</button></div>
   <div className="extras-section">
     <div className="extras-title">{t('player.marks')}<span className="extras-note">{t('player.marksNote')}</span></div>

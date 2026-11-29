@@ -5,6 +5,8 @@ import { spawn } from 'child_process'
 import { createWriteStream, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { torrentEngine } from './torrent-engine'
+import { browseController } from './browse-view'
+import { addBookmark, listBookmarks, removeBookmark } from './bookmarks'
 import { getProgress, setProgress } from './progress-store'
 import { getThumbnails, saveThumbnail } from './thumbnail-store'
 import { loadSettings, saveSettings } from './settings'
@@ -26,7 +28,7 @@ import { clearPeopleData, extractAnalysisFrame, mergePersonsInto, nextAnalysisJo
 import { logger, listLogFiles, readLogTail } from './logger'
 import { buildDiagnostics } from './diagnostics'
 import { isNewerVersion, parseLatestRelease } from './update-check'
-import type { AiModelId, AppSettings, GlobalStat, LocalMediaEntry, MediaCollectionItem, TorrentStatus } from '../src/types'
+import type { AiModelId, AppSettings, BrowseBounds, GlobalStat, LocalMediaEntry, MediaCollectionItem, ProxyTarget, TorrentStatus } from '../src/types'
 import type { DetectedFaceDraft } from '../src/services/people'
 
 let mainWindow: BrowserWindow | null = null
@@ -395,6 +397,9 @@ async function createWindow() {
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
     logger.error('window', `页面加载失败（${errorCode}）：${errorDescription}`)
   })
+
+  // 内嵌浏览视图跟随主窗口挂载（视图本体延迟到首次导航时创建）
+  browseController.attach(mainWindow)
 
   // 渲染层加载完成后再投递排队中的外部输入（双击种子时应用可能还没起来）
   mainWindow.webContents.on('did-finish-load', () => flushPendingInputs())
@@ -790,6 +795,51 @@ function setupIPC() {
     return torrentEngine.getSubtitleUrl(infoHash, filePath)
   })
 
+  // ── 内嵌浏览 + 媒体嗅探（browse-view.ts / media-sniffer.ts） ──────────
+  ipcMain.handle('browse:navigate', (_event, input: string) => {
+    browseController.navigate(String(input || ''))
+    return { success: true }
+  })
+  ipcMain.handle('browse:back', () => { browseController.back(); return { success: true } })
+  ipcMain.handle('browse:forward', () => { browseController.forward(); return { success: true } })
+  ipcMain.handle('browse:reload', () => { browseController.reload(); return { success: true } })
+  ipcMain.handle('browse:stop', () => { browseController.stop(); return { success: true } })
+  ipcMain.handle('browse:set-bounds', (_event, bounds: BrowseBounds) => {
+    browseController.setBounds(bounds)
+    return { success: true }
+  })
+  ipcMain.handle('browse:set-visible', (_event, visible: boolean) => {
+    browseController.setVisible(visible === true)
+    return { success: true }
+  })
+  ipcMain.handle('browse:clear-sniffed', () => {
+    browseController.clearSniffed()
+    return { success: true }
+  })
+  ipcMain.handle('browse:get-state', () => ({ success: true, data: { activeId: browseController.activeTabId(), tabs: browseController.tabList(), list: browseController.sniffList() } }))
+  ipcMain.handle('browse:new-tab', (_event, url?: string) => {
+    browseController.newTab(typeof url === 'string' && url.trim() ? url : undefined)
+    return { success: true }
+  })
+  ipcMain.handle('browse:close-tab', (_event, id: string) => {
+    browseController.closeTab(String(id || ''))
+    return { success: true }
+  })
+  ipcMain.handle('browse:select-tab', (_event, id: string) => {
+    browseController.selectTab(String(id || ''))
+    return { success: true }
+  })
+  // 浏览书签（bookmarks.ts）：列表 / 收藏当前页 / 删除
+  ipcMain.handle('bookmarks:list', () => ({ success: true, data: listBookmarks() }))
+  ipcMain.handle('bookmarks:add', (_event, url: string, title: string) => {
+    try { return { success: true, data: addBookmark(String(url || ''), String(title || '')) } } catch (error) { return { success: false, error: getErrorMessage(error) } }
+  })
+  ipcMain.handle('bookmarks:remove', (_event, id: string) => ({ success: true, data: removeBookmark(String(id || '')) }))
+  // 嗅探播放的回源代理：登记远端 URL + 捕获头，返回流服务的 /proxy 地址（token 鉴权与 /stream 一致）
+  ipcMain.handle('media:proxy-url', (_event, target: ProxyTarget) => {
+    try { return { success: true, data: torrentEngine.getProxyUrl(target) } } catch (error) { return { success: false, error: getErrorMessage(error) } }
+  })
+
   ipcMain.handle('progress:get', (_event, infoHash: string, filePath: string) => {
     return getProgress(infoHash, filePath)
   })
@@ -1090,6 +1140,7 @@ async function shutdown() {
   isQuitting = true
   // 收尾未完成的录制句柄（半成品文件保留在磁盘，由用户自行处理）
   for (const id of [...recordHandles.keys()]) closeRecordHandle(id, false)
+  browseController.destroy()
   await torrentEngine.destroy()
 }
 
