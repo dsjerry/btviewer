@@ -28,39 +28,43 @@ describe('classifyPose', () => {
 })
 
 describe('GestureTracker', () => {
-  it('张掌连续确认 3 帧后触发一次播放/暂停，持续按住不重复触发', () => {
+  it('张掌连续确认 5 帧后触发一次播放/暂停，持续按住不重复触发', () => {
     const tracker = new GestureTracker()
     const palm = hand([true, true, true, true])
-    expect(tracker.push(palm, 0)).toBeNull()
-    expect(tracker.push(palm, 100)).toBeNull()
-    expect(tracker.push(palm, 200)).toBe('toggle-play')
-    expect(tracker.push(palm, 300)).toBeNull()
-    expect(tracker.push(palm, 400)).toBeNull()
+    for (const t of [0, 100, 200, 300]) expect(tracker.push(palm, t)).toBeNull()
+    expect(tracker.push(palm, 400)).toBe('toggle-play')
+    expect(tracker.push(palm, 500)).toBeNull()
+    expect(tracker.push(palm, 600)).toBeNull()
   })
 
-  it('冷却时间内的重复张掌不再触发，冷却结束后可再次触发', () => {
+  it('冷却时间内按住的张掌不丢弃，冷却结束后仍按住则补触发一次', () => {
     const tracker = new GestureTracker()
     const palm = hand([true, true, true, true])
     const fist = hand([false, false, false, false])
-    for (let t = 0; t < 3; t++) tracker.push(palm, t * 50)
-    tracker.push(fist, 300)
-    tracker.push(palm, 400)
-    tracker.push(palm, 450)
-    expect(tracker.push(palm, 500)).toBeNull()
-    tracker.push(fist, 900)
-    tracker.push(fist, 950)
-    tracker.push(fist, 1000)
-    tracker.push(palm, 1100)
-    tracker.push(palm, 1150)
-    expect(tracker.push(palm, 1200)).toBe('toggle-play')
+    for (const t of [0, 100, 200, 300]) tracker.push(palm, t)
+    expect(tracker.push(palm, 400)).toBe('toggle-play')
+    tracker.push(fist, 500)
+    for (const t of [600, 700, 800, 900, 1000]) expect(tracker.push(palm, t)).toBeNull()
+    for (const t of [1100, 1200, 1300]) expect(tracker.push(palm, t)).toBeNull()
+    expect(tracker.push(palm, 1400)).toBe('toggle-play')
   })
 
   it('握拳连续确认后触发静音切换', () => {
     const tracker = new GestureTracker()
     const fist = hand([false, false, false, false])
-    tracker.push(fist, 0)
-    tracker.push(fist, 50)
-    expect(tracker.push(fist, 100)).toBe('toggle-mute')
+    for (const t of [0, 100, 200, 300]) expect(tracker.push(fist, t)).toBeNull()
+    expect(tracker.push(fist, 400)).toBe('toggle-mute')
+  })
+
+  it('暂停与静音之间至少间隔 800ms，间隔不足时等待到达后再触发', () => {
+    const tracker = new GestureTracker()
+    const palm = hand([true, true, true, true])
+    const fist = hand([false, false, false, false])
+    for (const t of [0, 100, 200, 300]) tracker.push(palm, t)
+    expect(tracker.push(palm, 400)).toBe('toggle-play')
+    for (const t of [500, 600, 700, 800]) expect(tracker.push(fist, t)).toBeNull()
+    for (const t of [900, 1000, 1100]) expect(tracker.push(fist, t)).toBeNull()
+    expect(tracker.push(fist, 1200)).toBe('toggle-mute')
   })
 
   it('食指向用户右侧挥动（画面 x 减小）快进，向左挥动快退', () => {
@@ -83,11 +87,9 @@ describe('GestureTracker', () => {
   it('画面中无手或姿势中断时重置状态', () => {
     const tracker = new GestureTracker()
     const palm = hand([true, true, true, true])
-    tracker.push(palm, 0)
-    tracker.push(palm, 50)
-    expect(tracker.push(null, 100)).toBeNull()
-    tracker.push(palm, 150)
-    tracker.push(palm, 200)
-    expect(tracker.push(palm, 250)).toBe('toggle-play')
+    for (const t of [0, 50, 100, 150]) tracker.push(palm, t)
+    expect(tracker.push(null, 200)).toBeNull()
+    for (const t of [250, 300, 350, 400]) expect(tracker.push(palm, t)).toBeNull()
+    expect(tracker.push(palm, 450)).toBe('toggle-play')
   })
 })

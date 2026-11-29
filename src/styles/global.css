@@ -529,6 +529,13 @@ html[data-theme='light'] .download-status.parsing span{background:#8a6d1f}
 .player-heading h2{overflow:hidden;margin:0 0 4px;color:#f3f0e8;font-size:15px;font-weight:600;letter-spacing:.1px;text-overflow:ellipsis;white-space:nowrap}
 .player-heading p{margin:0;color:#85897c;font-size:11px;letter-spacing:.4px}
 .gesture-badge{flex:none;padding:4px 9px;border:1px solid rgba(216,243,106,.45);color:#d8f36a;font-size:11px;letter-spacing:.4px;white-space:nowrap}
+.gesture-badge:focus-visible{outline:1px solid #d8f36a;outline-offset:2px}
+.gesture-help{position:relative;display:inline-flex;flex:none}
+.gesture-help-tooltip{position:absolute;top:calc(100% + 10px);left:0;z-index:20;display:grid;gap:8px;width:min(320px,calc(100vw - 40px));padding:12px 14px;border:1px solid rgba(232,240,210,.16);border-radius:8px;background:rgba(20,22,20,.96);color:#d8dccf;box-shadow:0 18px 44px rgba(0,0,0,.42);font-size:12px;line-height:1.6;white-space:normal;visibility:hidden;opacity:0;transform:translateY(-3px);transition:opacity .14s ease,transform .14s ease,visibility .14s}
+.gesture-help:hover .gesture-help-tooltip,.gesture-help:focus-within .gesture-help-tooltip{visibility:visible;opacity:1;transform:translateY(0)}
+.gesture-help-tooltip strong{color:#eaffad;font-weight:600}
+.gesture-help-tooltip ul{display:grid;gap:4px;margin:0;padding-left:16px}
+.gesture-help-tooltip small{color:#9aa08c;font-size:11px}
 .people-page{height:100%;box-sizing:border-box;overflow:auto;padding:28px 36px}
 .people-page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:20px}
 .people-page-head h2{margin:0 0 4px;color:var(--text);font-size:22px;font-weight:600}

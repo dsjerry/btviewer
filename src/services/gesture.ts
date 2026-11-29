@@ -10,11 +10,12 @@ const WRIST = 0
 const FINGER_JOINTS: Array<[pip: number, tip: number]> = [[6, 8], [10, 12], [14, 16], [18, 20]]
 // 指尖到腕部的距离超过 PIP 到腕部距离的倍数才视为伸直，过滤半握状态的抖动
 const EXTEND_RATIO = 1.2
-const CONFIRM_FRAMES = 3
+const CONFIRM_FRAMES = 5
 const SWIPE_WINDOW_MS = 500
 // 归一化画面宽度：挥动距离超过 18% 画面宽才算一次挥动
 const SWIPE_MIN_DISTANCE = 0.18
 const COOLDOWN_MS: Record<GestureAction, number> = { 'toggle-play': 1000, 'toggle-mute': 1200, 'seek-forward': 800, 'seek-backward': 800 }
+const TOGGLE_GAP_MS = 800
 
 function distance(a: Point, b: Point): number {
   return Math.hypot(a.x - b.x, a.y - b.y)
@@ -40,24 +41,27 @@ export class GestureTracker {
   private streak = 0
   private swipe: { x: number; t: number } | null = null
   private lastFired: Partial<Record<GestureAction, number>> = {}
+  private lastToggle?: number
+  private done = false
 
   // landmarks 为 null 表示画面中没有手；返回本帧触发的动作（没有则为 null）
   push(landmarks: Point[] | null, now: number): GestureAction | null {
     if (!landmarks) { this.reset(); return null }
     const pose = classifyPose(landmarks)
-    if (pose !== this.pose) { this.pose = pose; this.streak = 0; this.swipe = null }
+    if (pose !== this.pose) { this.pose = pose; this.streak = 0; this.swipe = null; this.done = false }
     this.streak++
     if (pose === 'point') return this.trackSwipe(landmarks[8].x, now)
-    if (this.streak !== CONFIRM_FRAMES) return null
-    if (pose === 'palm') return this.fire('toggle-play', now)
-    if (pose === 'fist') return this.fire('toggle-mute', now)
-    return null
+    if (this.streak < CONFIRM_FRAMES || this.done || !pose) return null
+    const fired = this.fire(pose === 'palm' ? 'toggle-play' : 'toggle-mute', now)
+    if (fired) this.done = true
+    return fired
   }
 
   reset(): void {
     this.pose = null
     this.streak = 0
     this.swipe = null
+    this.done = false
   }
 
   private trackSwipe(x: number, now: number): GestureAction | null {
@@ -72,7 +76,10 @@ export class GestureTracker {
   private fire(action: GestureAction, now: number): GestureAction | null {
     const last = this.lastFired[action]
     if (last !== undefined && now - last < COOLDOWN_MS[action]) return null
+    const toggle = action === 'toggle-play' || action === 'toggle-mute'
+    if (toggle && this.lastToggle !== undefined && now - this.lastToggle < TOGGLE_GAP_MS) return null
     this.lastFired[action] = now
+    if (toggle) this.lastToggle = now
     return action
   }
 }
