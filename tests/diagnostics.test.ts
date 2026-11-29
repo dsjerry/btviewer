@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDiagnostics, maskHomePaths, maskProxy, type DiagnosticInput } from '../electron/diagnostics'
+import { buildDiagnostics, maskHomePaths, maskProxy, type DiagnosticInput } from '../electron/infra/diagnostics'
 
 const base: DiagnosticInput = {
   appVersion: '1.0.0',

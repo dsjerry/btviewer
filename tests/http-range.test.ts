@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseByteRange } from '../electron/http-range'
+import { parseByteRange } from '../electron/stream/http-range'
 
 describe('parseByteRange', () => {
   it('没有 Range 头 → 整文件 200', () => {

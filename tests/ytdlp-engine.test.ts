@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { binaryVersionArgs, decodeLine, hlsTitleFromUrl, isHlsUrl, isRuntimeVersionSupported, jsRuntimeArg, parseProgressLine, parseRuntimeVersion, parseVideoProbe, videoFormat } from '../electron/ytdlp-engine'
+import { binaryVersionArgs, decodeLine, hlsTitleFromUrl, isHlsUrl, isRuntimeVersionSupported, jsRuntimeArg, parseProgressLine, parseRuntimeVersion, parseVideoProbe, videoFormat } from '../electron/ytdlp/ytdlp-engine'
 
 describe('binaryVersionArgs', () => {
   it('uses ffmpeg’s single-dash version flag and yt-dlp’s double-dash flag', () => {

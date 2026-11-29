@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseByteRange } from '../electron/http-range'
-import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, subtitleExt, tokenMatches } from '../electron/stream-server'
+import { parseByteRange } from '../electron/stream/http-range'
+import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, subtitleExt, tokenMatches } from '../electron/stream/stream-server'
 
 // 流服务是安全边界：token 鉴权 + 目录越界拦截必须穷举覆盖
 

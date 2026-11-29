@@ -1,6 +1,6 @@
 // 安装器里「不依赖 electron 运行时」的纯逻辑：便于单测，也避免 installer 的权限处理散落各处。
 // 只依赖类型：运行时不会把 electron 拉进来（单测直接引用本文件即可）
-import type { YtdlpCheck } from '../src/services/ipc'
+import type { YtdlpCheck } from '../../src/services/ipc'
 
 type BinaryName = 'yt-dlp' | 'ffmpeg' | 'deno'
 

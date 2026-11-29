@@ -3,7 +3,7 @@ import { join } from 'path'
 import { app } from 'electron'
 import { writeJsonAtomic } from './storage'
 // 类型单一来源：AppSettings 定义在 src/types，主进程与渲染层共用
-import type { AppSettings } from '../src/types'
+import type { AppSettings } from '../../src/types'
 
 export type { AppSettings }
 

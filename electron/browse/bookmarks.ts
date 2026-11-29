@@ -4,8 +4,8 @@ import { createHash } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { Bookmark } from '../src/types'
-import { writeJsonAtomic } from './storage'
+import type { Bookmark } from '../../src/types'
+import { writeJsonAtomic } from '../stores/storage'
 
 const bookmarksFile = () => join(app.getPath('userData'), 'bookmarks.json')
 let cache: Bookmark[] | null = null

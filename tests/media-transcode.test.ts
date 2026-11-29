@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, planCompatPlayback } from '../electron/media-transcode'
+import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, planCompatPlayback } from '../electron/stream/media-transcode'
 
 describe('parseMediaInfo（ffmpeg -i 文本兜底）', () => {
   it('解析时长与音视频编码', () => {

@@ -4,7 +4,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { RatingEntry } from '../src/types'
+import type { RatingEntry } from '../../src/types'
 import { writeJsonAtomic } from './storage'
 
 const ratingsFile = () => join(app.getPath('userData'), 'ratings.json')

@@ -6,10 +6,10 @@
 
 import { net, session, WebContentsView, type BrowserWindow } from 'electron'
 import { randomUUID } from 'crypto'
-import { logger } from './logger'
+import { logger } from '../infra/logger'
 import { classifySniffedUrl, hlsVariantUris, isSegmentUnder, isSniffableResourceType, sameDirectory, sniffDisplayName, sniffKey, sumHlsDuration } from './media-sniffer'
-import { resolveReference } from './hls-manifest'
-import type { BrowseBounds, BrowseTab, SniffKind, SniffedMedia } from '../src/types'
+import { resolveReference } from '../stream/hls-manifest'
+import type { BrowseBounds, BrowseTab, SniffKind, SniffedMedia } from '../../src/types'
 
 // 嗅探收录上限：超出淘汰最早条目（与本地媒体注册表同一兜底约定）
 const SNIFF_MAX = 200

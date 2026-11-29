@@ -1,6 +1,6 @@
 // aria2 状态/数值到应用模型的纯映射（D2）：抽出来便于单测覆盖分支，
 // 这些规则直接决定界面显示什么（是否已完成、是否在下载、进度与剩余时间）。
-import type { TorrentStatus } from '../src/types'
+import type { TorrentStatus } from '../../src/types'
 
 export interface AriaStateInput {
   // aria2 tellStatus 的 status 字段

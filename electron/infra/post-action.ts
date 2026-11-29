@@ -1,6 +1,6 @@
 // 下载完成后的动作（C3）：打开目录/文件、退出、关机、休眠。
 // 这里只做「该不该做 + 打开哪个路径 + 执行什么命令」的纯决策，真正落地在 main.ts（shell/Notification）。
-import type { PostAction } from '../src/types'
+import type { PostAction } from '../../src/types'
 
 export interface CompletedTaskInfo {
   name: string

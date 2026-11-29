@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
-import { AI_MODELS, digestMatches, resolveAiAsset } from '../electron/ai-models'
+import { AI_MODELS, digestMatches, resolveAiAsset } from '../electron/infra/ai-models'
 
 // 模块顶层引入了 electron（app/net），被测的纯函数不会触达它
 vi.mock('electron', () => ({ net: {}, app: { getPath: () => '/tmp', isPackaged: false, getAppPath: () => '/tmp' } }))

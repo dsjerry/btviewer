@@ -7,7 +7,7 @@ let dir = ''
 vi.mock('electron', () => ({ app: { getPath: () => dir } }))
 
 // 每个测试重置模块缓存 + 独立 userData 目录（electron 模块 mock 读 dir）
-const load = () => import('../electron/task-history')
+const load = () => import('../electron/stores/task-history')
 
 const draft = (id: string) => ({
   id,

@@ -1,6 +1,6 @@
 // 一键诊断（C5）：把「出问题时最需要的信息」拼成一段可复制的文本。
 // 纯函数：主进程负责收集数据，格式化与脱敏都在这里，便于单测。
-import type { EngineNetworkStatus } from '../src/types'
+import type { EngineNetworkStatus } from '../../src/types'
 
 export interface DiagnosticInput {
   appVersion: string

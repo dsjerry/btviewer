@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { denyAssetMessage, ensureExecutable, mergeYtdlpStatus } from '../electron/installer-support'
+import { denyAssetMessage, ensureExecutable, mergeYtdlpStatus } from '../electron/ytdlp/installer-support'
 
 // 安装器模块引入了 electron（net/app），被测的纯函数不会触达它
 vi.mock('electron', () => ({ net: {}, app: { getPath: () => '/tmp', isPackaged: false, getAppPath: () => '/tmp' } }))
 
 describe('ytdlpAssetName', () => {
   it('各平台都命中官方自包含构建（不再是「仅 Windows」）', async () => {
-    const { ytdlpAssetName } = await import('../electron/ytdlp-installer')
+    const { ytdlpAssetName } = await import('../electron/ytdlp/ytdlp-installer')
     expect(ytdlpAssetName('win32', 'x64')).toBe('yt-dlp.exe')
     expect(ytdlpAssetName('win32', 'arm64')).toBe('yt-dlp_arm64.exe')
     expect(ytdlpAssetName('win32', 'ia32')).toBe('yt-dlp_x86.exe')
@@ -20,7 +20,7 @@ describe('ytdlpAssetName', () => {
 
 describe('denoAssetName', () => {
   it('按平台与架构选官方 zip', async () => {
-    const { denoAssetName } = await import('../electron/ytdlp-installer')
+    const { denoAssetName } = await import('../electron/ytdlp/ytdlp-installer')
     expect(denoAssetName('darwin', 'arm64')).toBe('deno-aarch64-apple-darwin.zip')
     expect(denoAssetName('darwin', 'x64')).toBe('deno-x86_64-apple-darwin.zip')
     expect(denoAssetName('win32', 'x64')).toBe('deno-x86_64-pc-windows-msvc.zip')
@@ -30,30 +30,30 @@ describe('denoAssetName', () => {
 
 describe('ffmpegStrategy', () => {
   it('Windows 走 gyan.dev 下载', async () => {
-    const { ffmpegStrategy } = await import('../electron/ytdlp-installer')
+    const { ffmpegStrategy } = await import('../electron/ytdlp/ytdlp-installer')
     expect(ffmpegStrategy('win32', false)).toBe('download-windows')
     expect(ffmpegStrategy('win32', true)).toBe('download-windows')
   })
   it('macOS 优先用安装包内置版本，缺失时才联网下载', async () => {
-    const { ffmpegStrategy } = await import('../electron/ytdlp-installer')
+    const { ffmpegStrategy } = await import('../electron/ytdlp/ytdlp-installer')
     expect(ffmpegStrategy('darwin', true)).toBe('bundled-macos')
     expect(ffmpegStrategy('darwin', false)).toBe('download-macos')
   })
   it('Linux 不做应用内安装', async () => {
-    const { ffmpegStrategy } = await import('../electron/ytdlp-installer')
+    const { ffmpegStrategy } = await import('../electron/ytdlp/ytdlp-installer')
     expect(ffmpegStrategy('linux', true)).toBe('unsupported-linux')
   })
 })
 
 describe('installCapabilities / platformTag', () => {
   it('Linux 只关掉 ffmpeg 一键安装，yt-dlp 与 deno 仍可自动装', async () => {
-    const { installCapabilities } = await import('../electron/ytdlp-installer')
+    const { installCapabilities } = await import('../electron/ytdlp/ytdlp-installer')
     expect(installCapabilities('linux', 'x64')).toEqual({ ytdlp: true, ffmpeg: false, deno: true })
     expect(installCapabilities('win32', 'x64')).toEqual({ ytdlp: true, ffmpeg: true, deno: true })
     expect(installCapabilities('darwin', 'arm64')).toEqual({ ytdlp: true, ffmpeg: true, deno: true })
   })
   it('平台目录名与打包宏 ${os}-${arch} 一致', async () => {
-    const { platformTag } = await import('../electron/ytdlp-installer')
+    const { platformTag } = await import('../electron/ytdlp/ytdlp-installer')
     expect(platformTag('darwin', 'arm64')).toBe('mac-arm64')
     expect(platformTag('win32', 'x64')).toBe('win-x64')
     expect(platformTag('linux', 'x64')).toBe('linux-x64')
@@ -62,7 +62,7 @@ describe('installCapabilities / platformTag', () => {
 
 describe('extractCommand', () => {
   it('三平台都用系统自带解压工具（Windows tar.exe / macOS ditto / Linux unzip）', async () => {
-    const { extractCommand } = await import('../electron/ytdlp-installer')
+    const { extractCommand } = await import('../electron/ytdlp/ytdlp-installer')
     expect(extractCommand('/a.zip', '/d', 'win32').command.endsWith('tar.exe')).toBe(true)
     expect(extractCommand('/a.zip', '/d', 'darwin')).toEqual({ command: '/usr/bin/ditto', args: ['-x', '-k', '/a.zip', '/d'] })
     expect(extractCommand('/a.zip', '/d', 'linux')).toEqual({ command: 'unzip', args: ['-oq', '/a.zip', '-d', '/d'] })
@@ -71,7 +71,7 @@ describe('extractCommand', () => {
 
 describe('findChecksum', () => {
   it('按资产名精确取哈希（兼容 * 二进制前缀）', async () => {
-    const { findChecksum } = await import('../electron/ytdlp-installer')
+    const { findChecksum } = await import('../electron/ytdlp/ytdlp-installer')
     const sums = [
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp',
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *yt-dlp_macos',

@@ -4,9 +4,9 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { TaskHistoryEntry } from '../src/types'
+import type { TaskHistoryEntry } from '../../src/types'
 import { writeJsonAtomic } from './storage'
-import { logger } from './logger'
+import { logger } from '../infra/logger'
 
 const historyFile = () => join(app.getPath('userData'), 'task-history.json')
 const MAX_ENTRIES = 200

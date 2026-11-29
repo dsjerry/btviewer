@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildMagnetURI, classifyInput, getFileType, infoHashFromMagnet, isUnderRoot, parseMetalink, srtToVtt, stableKey, torrentInfoHash, trackerList } from '../electron/torrent-engine'
+import { buildMagnetURI, classifyInput, getFileType, infoHashFromMagnet, isUnderRoot, parseMetalink, srtToVtt, stableKey, torrentInfoHash, trackerList } from '../electron/engine/torrent-engine'
 
 // 引擎模块引入了 electron，但被测的纯逻辑函数不会触达它
 vi.mock('electron', () => ({}))

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mainVideoCodec, pickCoverStream } from '../electron/cover-art'
+import { mainVideoCodec, pickCoverStream } from '../electron/stream/cover-art'
 
 const probe = (streams: unknown[]) => JSON.stringify({ streams })
 

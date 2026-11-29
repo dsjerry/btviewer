@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({}))
-import { resolveAria2Binary } from '../electron/torrent-engine'
+import { resolveAria2Binary } from '../electron/engine/torrent-engine'
 
 // aria2 二进制按 <platform>-<arch> 分目录：找不到自己那份时会退回错误架构的二进制（如 mac 上跑 Linux ELF）
 function fixture(files: string[]) {

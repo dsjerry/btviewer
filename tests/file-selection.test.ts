@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { companionSubtitleIndexes, mergeSelectFileIndexes } from '../electron/file-selection'
+import { companionSubtitleIndexes, mergeSelectFileIndexes } from '../electron/engine/file-selection'
 
 // 「播放单个文件」时顺手选中同名字幕，避免边下边播时字幕迟迟不出现
 

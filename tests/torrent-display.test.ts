@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { displayNameFromMagnet, filterMetadataPlaceholders, isMetadataPlaceholder, resolveTaskName } from '../electron/torrent-display'
+import { displayNameFromMagnet, filterMetadataPlaceholders, isMetadataPlaceholder, resolveTaskName } from '../electron/engine/torrent-display'
 
 describe('isMetadataPlaceholder', () => {
   it('识别 aria2 的 metadata 占位文件', () => {

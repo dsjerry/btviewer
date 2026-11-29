@@ -6,7 +6,7 @@ import { t } from '../services/i18n'
 import { ConfirmDialog } from './ConfirmDialog'
 import pkg from '../../package.json'
 import { fieldPatch, requiresEngineRestart, validateField, type EditableField } from '../services/settings-fields'
-import { POST_ACTION_LABELS } from '../../electron/post-action'
+import { POST_ACTION_LABELS } from '../../electron/infra/post-action'
 import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, ThemeMode } from '../types'
 import { startPeopleAnalysis, stopPeopleAnalysis } from '../services/people-runtime'
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planPostAction, powerCommand, resolveOpenTarget, shouldRunPostAction, type CompletedTaskInfo } from '../electron/post-action'
+import { planPostAction, powerCommand, resolveOpenTarget, shouldRunPostAction, type CompletedTaskInfo } from '../electron/infra/post-action'
 
 const task: CompletedTaskInfo = {
   name: 'Show.S01E01',

@@ -5,14 +5,14 @@ import { execFile } from 'child_process'
 import { existsSync, readFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { randomUUID } from 'crypto'
-import { detectBinary } from './ytdlp-engine'
+import { detectBinary } from '../ytdlp/ytdlp-engine'
 import { writeJsonAtomic } from './storage'
 import { listLocalMedia } from './local-media'
-import { torrentEngine } from './torrent-engine'
+import { torrentEngine } from '../engine/torrent-engine'
 import {
   emptyPeople, FACE_DIM, ingestFaces, MAX_THUMB_CHARS, mergePeopleMany, personFaces, personSummaries, removePeopleMany, removePerson, renamePerson, splitFaces, videoPersonMap,
   type DetectedFaceDraft, type PeopleData
-} from '../src/services/people'
+} from '../../src/services/people'
 
 const peopleFile = () => join(app.getPath('userData'), 'people.json')
 let cache: PeopleData | null = null

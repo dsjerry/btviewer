@@ -14,9 +14,15 @@ npm test           # vitest（纯函数单测）
 
 ## 结构约定
 
-- `electron/`：主进程（aria2 RPC、流服务、yt-dlp 外挂、持久化）；`src/`：renderer，仅通过 preload 暴露的 IPC 通信。
-- `electron/ytdlp-engine.ts`：yt-dlp 探测/下载的纯函数（进度与元信息解析、二进制/JS 运行时探测、格式选择）——可单测的部分尽量放这里。
-- `electron/torrent-engine.ts`：任务编排、协议分流与降级序列（BT / 直链 / 视频站点）。
+- `electron/`：主进程；`src/`：renderer，仅通过 preload 暴露的 IPC 通信。入口 `electron/main.ts` 与 `electron/preload.ts` 留在根，其余按域分目录：
+  - `engine/`：aria2 任务编排与协议分流（torrent-engine 及其配套：分片优先、tracker 合并、文件选择、状态映射等）
+  - `stream/`：流服务与媒体处理（stream-server、Range、兼容转码、3D 探测、封面、HLS 清单重写）
+  - `browse/`：内嵌浏览与媒体嗅探（browse-view、media-sniffer、bookmarks）
+  - `ytdlp/`：yt-dlp 外挂（探测/下载纯函数、安装器）
+  - `stores/`：持久化域（settings、progress、thumbnails、本地媒体库、合集、评分、任务历史、人物等）
+  - `infra/`：应用支撑（logger、diagnostics、update-check、clipboard-watch、post-action、launch-inputs、ai-models）
+- `electron/ytdlp/ytdlp-engine.ts`：yt-dlp 探测/下载的纯函数（进度与元信息解析、二进制/JS 运行时探测、格式选择）——可单测的部分尽量放这里。
+- `electron/engine/torrent-engine.ts`：任务编排、协议分流与降级序列（BT / 直链 / 视频站点）。
 
 ## 图标资源
 

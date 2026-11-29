@@ -5,26 +5,26 @@ import { app, net, shell } from 'electron'
 import { join, basename, dirname, relative, resolve } from 'path'
 import { createHash, randomBytes } from 'crypto'
 import { XMLParser } from 'fast-xml-parser'
-import { logger } from './logger'
-import { writeJsonAtomic } from './storage'
-import { clearDetectCache, detectBinary, detectJsRuntime, isHlsUrl, jsRuntimeArg, parseProgressLine, probeVideoSite, spawnYtdlpDownload, videoFormat, type VideoProbe } from './ytdlp-engine'
+import { logger } from '../infra/logger'
+import { writeJsonAtomic } from '../stores/storage'
+import { clearDetectCache, detectBinary, detectJsRuntime, isHlsUrl, jsRuntimeArg, parseProgressLine, probeVideoSite, spawnYtdlpDownload, videoFormat, type VideoProbe } from '../ytdlp/ytdlp-engine'
 import { PRIORITIZE_TAIL, ariaSize, prioritizePieceOption } from './stream-priority'
-import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, planCompatPlayback, probeCommand, type CompatMode, type MediaStreams } from './media-transcode'
-import { parseStereoFromProbe, probeStereoFromContainer } from './stereo-detect'
-import type { StereoMode } from '../src/services/stereo3d'
-import { parseByteRange } from './http-range'
-import { encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsManifest } from './hls-manifest'
+import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, planCompatPlayback, probeCommand, type CompatMode, type MediaStreams } from '../stream/media-transcode'
+import { parseStereoFromProbe, probeStereoFromContainer } from '../stream/stereo-detect'
+import type { StereoMode } from '../../src/services/stereo3d'
+import { parseByteRange } from '../stream/http-range'
+import { encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsManifest } from '../stream/hls-manifest'
 import { buildBtTrackers, splitTrackers } from './tracker-merge'
 import { decideMetadataPhase } from './metadata-wait'
 import { countPieces, isRangeDownloaded, pieceLengthFromBitfield } from './piece-availability'
 import { companionSubtitleIndexes, mergeSelectFileIndexes } from './file-selection'
 import { filterMetadataPlaceholders, resolveTaskName, displayNameFromMagnet } from './torrent-display'
-import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, tokenMatches, type StreamRoute } from './stream-server'
+import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, tokenMatches, type StreamRoute } from '../stream/stream-server'
 import { computeProgress, computeTimeRemaining, isFinished as isFinishedBytes, mapAriaState, retryDelayMs, selectFileIndexes } from './aria-status'
-import { extractEmbeddedCover } from './cover-art'
+import { extractEmbeddedCover } from '../stream/cover-art'
 import type { ChildProcess } from 'child_process'
-import type { CompatProgressEvent, GlobalStat, ProxyTarget, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../src/types'
-import { LOCAL_MEDIA_HASH } from '../src/types'
+import type { CompatProgressEvent, GlobalStat, ProxyTarget, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
+import { LOCAL_MEDIA_HASH } from '../../src/types'
 
 // 渲染层用 fetch 探测数据就绪（跨源），需要放行这些预检头；真正的内容访问仍由 token 把关
 const CORS_PREFLIGHT = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'range' }
@@ -128,7 +128,7 @@ function runCapture(binary: string, args: string[]): Promise<{ stdout: string; s
 }
 function infoHashFromMagnet(value: string) { return value.match(/[?&]xt=urn:btih:([a-z\d]{32,40})/i)?.[1]?.toLowerCase() || '' }
 // SRT 转 WebVTT 逻辑在 src/services/subtitle.ts（渲染层本地字幕复用同一实现）
-import { srtToVtt } from '../src/services/subtitle'
+import { srtToVtt } from '../../src/services/subtitle'
 // 由 infoHash 构造可分享的磁力链接（含名称与 tracker）；hash 尚未就绪（仍是 gid）时返回空串
 function buildMagnetURI(hash: string, name: string, trackers: string[] = []) {
   if (!/^[a-z\d]{32,40}$/i.test(hash)) return ''

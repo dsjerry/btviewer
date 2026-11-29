@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { collectLaunchInputs, collectMediaLaunchInputs, isMagnet, MAX_LAUNCH_INPUTS, MEDIA_FILE_RE } from '../electron/launch-inputs'
+import { collectLaunchInputs, collectMediaLaunchInputs, isMagnet, MAX_LAUNCH_INPUTS, MEDIA_FILE_RE } from '../electron/infra/launch-inputs'
 
 const magnet = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel'
 const exists = (path: string) => path === 'D:/dl/seed.torrent' || path === '/home/u/影片.metalink'

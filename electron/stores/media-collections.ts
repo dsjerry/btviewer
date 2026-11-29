@@ -2,8 +2,8 @@ import { randomUUID } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { MediaCollection, MediaCollectionItem } from '../src/types'
-import { isMediaCollectionItem, updateMediaCollectionItems } from '../src/services/media-collections'
+import type { MediaCollection, MediaCollectionItem } from '../../src/types'
+import { isMediaCollectionItem, updateMediaCollectionItems } from '../../src/services/media-collections'
 import { writeJsonAtomic } from './storage'
 
 const collectionsFile = () => join(app.getPath('userData'), 'media-collections.json')

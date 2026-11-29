@@ -12,7 +12,7 @@ import { stereoCropRect, stereoEqual, stereoFromName, stereoDisplay, STEREO_OFF,
 import { StereoGLRenderer, type StereoCamera } from '../services/stereo-gl'
 import { seriesKey } from '../services/episode'
 // 播放位置 → 字节偏移的换算与主进程共用同一实现（纯函数，无 Node 依赖）
-import { byteOffsetFor } from '../../electron/stream-priority'
+import { byteOffsetFor } from '../../electron/engine/stream-priority'
 import type { GestureAction } from '../services/gesture'
 import { setPeopleAnalysisPaused } from '../services/people-runtime'
 import type { CompatAudioTrack, PlaylistEntry, SkipMarks, TorrentFileInfo } from '../types'

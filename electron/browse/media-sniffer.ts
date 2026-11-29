@@ -2,9 +2,9 @@
 // 只做判定，不碰 webRequest/主窗口——拆出来的目的：嗅探规则（分类、降噪、去重）必须能被穷举单测。
 
 import { createHash } from 'crypto'
-import { isHlsUrl } from './ytdlp-engine'
+import { isHlsUrl } from '../ytdlp/ytdlp-engine'
 // 类型单一来源：嗅探种类与 SniffedMedia 定义在 src/types，主进程/渲染层共用
-import type { SniffKind } from '../src/types'
+import type { SniffKind } from '../../src/types'
 
 export type { SniffKind }
 

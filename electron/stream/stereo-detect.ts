@@ -3,7 +3,7 @@
 // 解析策略：对 ffprobe 的 JSON 整体做关键词扫描——TAG / side_data 的输出形态有版本差异，
 // 但 stereo_mode / spherical 的关键词本身稳定；球面（VR180）优先于普通立体。
 import { execFile } from 'child_process'
-import type { StereoMode } from '../src/services/stereo3d'
+import type { StereoMode } from '../../src/services/stereo3d'
 
 export type ProbeExecutor = (binary: string, args: string[]) => Promise<string>
 

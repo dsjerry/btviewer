@@ -2,7 +2,7 @@ import { app, net } from 'electron'
 import { createHash } from 'crypto'
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, dirname, join } from 'path'
-import type { AiModelId, AiModelStatus } from '../src/types'
+import type { AiModelId, AiModelStatus } from '../../src/types'
 
 // 可选 AI 模型（手势控制、人物合集）：不随安装包分发，用户在设置里确认后才下载。
 // 下载后按固定 SHA256 校验，防止中途损坏或远端内容被替换。URL 固定到版本/提交，校验值不会因上游 latest 变化而失效。

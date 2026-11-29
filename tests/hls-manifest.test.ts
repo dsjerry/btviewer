@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeUpstreamUrl, encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsManifest } from '../electron/hls-manifest'
+import { decodeUpstreamUrl, encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsManifest } from '../electron/stream/hls-manifest'
 
 // 清单重写直接决定分片/密钥是否走本地回源：漏改写 → 播放器直连 CDN 被 CORS 拦（清单能载入但无画面），
 // 误改写 → 纯相对引用被破坏。穷举 xhcdn 这类真实 CDN 的引用形式。

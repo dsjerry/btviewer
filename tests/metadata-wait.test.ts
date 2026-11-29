@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { METADATA_GIVE_UP_MS, METADATA_SLOW_AFTER_MS, decideMetadataPhase, type MetadataSnapshot } from '../electron/metadata-wait'
+import { METADATA_GIVE_UP_MS, METADATA_SLOW_AFTER_MS, decideMetadataPhase, type MetadataSnapshot } from '../electron/engine/metadata-wait'
 
 // 磁力元数据阶段的判定：以前 30 秒硬超时报「解析失败」，冷门种子被误判
 

@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { app, shell } from 'electron'
-import type { LocalMediaEntry } from '../src/types'
+import type { LocalMediaEntry } from '../../src/types'
 import { writeJsonAtomic } from './storage'
 
 const localMediaFile = () => join(app.getPath('userData'), 'local-media.json')

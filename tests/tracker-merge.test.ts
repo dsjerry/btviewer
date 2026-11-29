@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildBtTrackers, mergeTrackers, splitTrackers, trackersFromMagnet } from '../electron/tracker-merge'
+import { buildBtTrackers, mergeTrackers, splitTrackers, trackersFromMagnet } from '../electron/engine/tracker-merge'
 
 // aria2 的 bt-tracker 会整体替换磁力自带的 tracker，这里保证「自带优先 + 公共兜底」
 

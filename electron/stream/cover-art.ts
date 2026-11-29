@@ -4,8 +4,8 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { app } from 'electron'
-import { detectBinary } from './ytdlp-engine'
-import { logger } from './logger'
+import { detectBinary } from '../ytdlp/ytdlp-engine'
+import { logger } from '../infra/logger'
 
 // 封面超过这个体积就不当作缩略图（缩略图存储单条上限 200KB，base64 还会膨胀 ~33%）
 const MAX_COVER_BYTES = 140 * 1024

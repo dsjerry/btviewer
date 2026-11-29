@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_READ_WINDOW, PRIORITIZE_HEAD_MAX, PRIORITIZE_TAIL, ariaSize, byteOffsetFor, prioritizePieceOption } from '../electron/stream-priority'
+import { DEFAULT_READ_WINDOW, PRIORITIZE_HEAD_MAX, PRIORITIZE_TAIL, ariaSize, byteOffsetFor, prioritizePieceOption } from '../electron/engine/stream-priority'
 
 describe('ariaSize', () => {
   it('按 1024 进制给出 K/M 写法', () => {

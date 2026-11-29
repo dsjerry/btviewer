@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNewerVersion, normalizeVersion, parseLatestRelease } from '../electron/update-check'
+import { isNewerVersion, normalizeVersion, parseLatestRelease } from '../electron/infra/update-check'
 
 describe('normalizeVersion', () => {
   it('去 v 前缀并补足三段', () => {

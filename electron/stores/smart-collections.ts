@@ -5,8 +5,8 @@ import { randomUUID } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { SmartCollection, SmartCollectionRules } from '../src/types'
-import { hasSmartRule } from '../src/services/smart-collections'
+import type { SmartCollection, SmartCollectionRules } from '../../src/types'
+import { hasSmartRule } from '../../src/services/smart-collections'
 import { writeJsonAtomic } from './storage'
 
 const file = () => join(app.getPath('userData'), 'smart-collections.json')

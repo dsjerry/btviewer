@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseStereoFromProbe } from '../electron/stereo-detect'
+import { parseStereoFromProbe } from '../electron/stream/stereo-detect'
 
 // Matroska：stereo_mode 是 stream TAG
 const matroskaSbs = JSON.stringify({

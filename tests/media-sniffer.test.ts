@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   classifySniffedUrl, hlsVariantUris, isSegmentUnder, isSniffableResourceType, isYouTubeUrl,
   sameDirectory, sniffDisplayName, sniffKey, sniffMime, sumHlsDuration
-} from '../electron/media-sniffer'
+} from '../electron/browse/media-sniffer'
 
 // 嗅探规则直接决定「网页里哪些请求会被收录」，漏判/误判都会变成播放坏源或列表噪音，需穷举覆盖
 describe('classifySniffedUrl', () => {

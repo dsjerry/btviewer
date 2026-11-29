@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
-import type { WatchProgress } from '../src/types'
+import type { WatchProgress } from '../../src/types'
 import { writeJsonAtomic } from './storage'
 
 // 观看进度持久化：key 为 infoHash:filePath，看完或不足 5s 的记录会被清除

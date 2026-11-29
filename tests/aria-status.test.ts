@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeProgress, computeTimeRemaining, isFinished, mapAriaState, retryDelayMs, selectFileIndexes } from '../electron/aria-status'
+import { computeProgress, computeTimeRemaining, isFinished, mapAriaState, retryDelayMs, selectFileIndexes } from '../electron/engine/aria-status'
 
 describe('mapAriaState', () => {
   it('错误优先', () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createClipboardWatcher, extractClipboardInput } from '../electron/clipboard-watch'
+import { createClipboardWatcher, extractClipboardInput } from '../electron/infra/clipboard-watch'
 
 const magnet = 'magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&dn=Sintel'
 

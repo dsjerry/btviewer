@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseLogLine } from '../electron/logger'
+import { parseLogLine } from '../electron/infra/logger'
 
 describe('parseLogLine', () => {
   it('解析标准格式', () => {

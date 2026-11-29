@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { compatCommand, parseProbeJson, planCompatPlayback, probeCommand } from '../electron/media-transcode'
+import { compatCommand, parseProbeJson, planCompatPlayback, probeCommand } from '../electron/stream/media-transcode'
 
 const run = promisify(execFile)
 

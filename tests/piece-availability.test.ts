@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPieceDownloaded, isRangeDownloaded, pieceIndexesForRange, pieceLengthFromBitfield, probeRanges } from '../electron/piece-availability'
+import { isPieceDownloaded, isRangeDownloaded, pieceIndexesForRange, pieceLengthFromBitfield, probeRanges } from '../electron/engine/piece-availability'
 
 // 稀疏文件陷阱：aria2 下到任一分片，文件就以完整长度出现，statSync 不能代表「数据可用」
 
