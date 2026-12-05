@@ -770,6 +770,13 @@ html[data-theme='light'] .download-status.parsing span{background:#8a6d1f}
 .player-stage .video-js .vjs-progress-control .vjs-progress-holder .vjs-play-progress{border-radius:99px;background:linear-gradient(90deg,var(--accent),var(--notice-strong))}
 .player-stage .video-js .vjs-play-progress .vjs-svg-icon{fill:var(--accent)}
 .player-stage .video-js .vjs-play-progress:before{color:var(--accent);text-shadow:none}
+/* 进度条雪碧图预览：格子图 + 时间合成一个浮层；启用时隐藏 video.js 自带的时间气泡，避免两个气泡并存 */
+.player-stage .video-js.btv-sprite-on .vjs-mouse-display{display:none!important}
+.player-stage .video-js .vjs-progress-control{position:relative}
+.btv-sprite-preview{position:absolute;bottom:calc(100% + 12px);z-index:3;display:flex;flex-direction:column;align-items:center;gap:6px;padding:6px;transform:translateX(-50%);border:1px solid var(--glass-border);border-radius:8px;background:rgba(14,16,11,.92);box-shadow:0 10px 30px rgba(0,0,0,.45);pointer-events:none}
+.btv-sprite-preview[hidden]{display:none}
+.btv-sprite-frame{border-radius:4px;background-color:#000;background-repeat:no-repeat}
+.btv-sprite-time{color:#f4f7e6;font:12px 'DM Mono',monospace}
 /* 拖动预览气泡：深色玻璃 */
 .player-stage .video-js .vjs-progress-control .vjs-time-tooltip{background:rgba(14,16,11,.88);border:1px solid var(--glass-border);border-radius:8px;color:#f4f7e6;font-family:'DM Mono',monospace;padding:5px 7px}
 /* 音量条同款霓虹填充 */

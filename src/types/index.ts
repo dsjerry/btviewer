@@ -325,6 +325,18 @@ export interface WatchProgress {
   updatedAt: number
 }
 
+// 进度条雪碧图元数据：url 为 sprite:// 地址，count 格按 columns 列排布，每格 cellWidth×cellHeight
+export interface SpriteMeta {
+  url: string
+  interval: number
+  count: number
+  columns: number
+  rows: number
+  cellWidth: number
+  cellHeight: number
+  duration: number
+}
+
 export interface IPCResult<T = undefined> {
   success: boolean
   data?: T

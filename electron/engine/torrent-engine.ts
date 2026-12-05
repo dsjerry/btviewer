@@ -1,4 +1,4 @@
-import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, statSync } from 'fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import { app, net, shell } from 'electron'
@@ -6,6 +6,7 @@ import { join, basename, dirname, relative, resolve } from 'path'
 import { createHash, randomBytes } from 'crypto'
 import { XMLParser } from 'fast-xml-parser'
 import { logger } from '../infra/logger'
+import { resolveFfmpeg, runCapture } from '../infra/binaries'
 import { writeJsonAtomic } from '../stores/storage'
 import { clearDetectCache, detectBinary, detectJsRuntime, isHlsUrl, jsRuntimeArg, parseProgressLine, probeVideoSite, spawnYtdlpDownload, videoFormat, type VideoProbe } from '../ytdlp/ytdlp-engine'
 import { PRIORITIZE_TAIL, ariaSize, prioritizePieceOption } from './stream-priority'
@@ -22,8 +23,9 @@ import { filterMetadataPlaceholders, resolveTaskName, displayNameFromMagnet } fr
 import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, tokenMatches, type StreamRoute } from '../stream/stream-server'
 import { computeProgress, computeTimeRemaining, isFinished as isFinishedBytes, mapAriaState, retryDelayMs, selectFileIndexes } from './aria-status'
 import { extractEmbeddedCover } from '../stream/cover-art'
+import { ensureSprite } from '../stream/sprite-service'
 import type { ChildProcess } from 'child_process'
-import type { CompatProgressEvent, GlobalStat, ProxyTarget, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
+import type { CompatProgressEvent, GlobalStat, ProxyTarget, SpriteMeta, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
 import { LOCAL_MEDIA_HASH } from '../../src/types'
 
 // 渲染层用 fetch 探测数据就绪（跨源），需要放行这些预检头；真正的内容访问仍由 token 把关
@@ -118,14 +120,6 @@ function getErrorMessage(error: unknown) { return error instanceof Error ? error
 // 兼容已有调用方（main.ts 的 shell:open-path）：判定逻辑集中在 stream-server
 const isUnderRoot = isWithinRoot
 function toNumber(value: string | undefined) { return Number(value || 0) || 0 }
-// 只读取子进程输出、不因退出码拒绝：ffmpeg -i 探测本就会以退出码 1 结束
-function runCapture(binary: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    execFile(binary, args, { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
-      resolve({ stdout: stdout || '', stderr: stderr || (error ? getErrorMessage(error) : '') })
-    })
-  })
-}
 function infoHashFromMagnet(value: string) { return value.match(/[?&]xt=urn:btih:([a-z\d]{32,40})/i)?.[1]?.toLowerCase() || '' }
 // SRT 转 WebVTT 逻辑在 src/services/subtitle.ts（渲染层本地字幕复用同一实现）
 import { srtToVtt } from '../../src/services/subtitle'
@@ -690,7 +684,7 @@ class TorrentEngine {
       // applyStatus 以内容比较去重：必须传新对象，原地 mutate 会被判定为无变化而不推送
       if (!binary) { this.applyStatus(key, { ...status, status: 'error', errorMessage: '未找到 yt-dlp，可在设置中自动安装或配置路径' }); return }
       // ffmpeg 检测含应用内安装目录（userData/bin）；无 ffmpeg 时只能选预合并的单文件格式
-      const ffmpegBinary = await detectBinary(undefined, 'ffmpeg', join(app.getPath('userData'), 'bin'))
+      const ffmpegBinary = await this.resolveFfmpeg()
       const format = videoFormat(!!ffmpegBinary)
       // ffmpeg 不在 PATH 时（应用内安装），显式告知 yt-dlp 合并工具位置
       const ffmpegLocation = ffmpegBinary ? dirname(ffmpegBinary) : undefined
@@ -801,7 +795,7 @@ class TorrentEngine {
             if (isBotCheck) this.applyStatus(key, { ...current, status: 'error', errorMessage: 'YouTube 要求登录验证：请在设置页选择已登录 YouTube 的浏览器（Cookies）后重试' })
             else {
               void (async () => {
-                const hasFfmpeg = !!(await detectBinary(undefined, 'ffmpeg', join(app.getPath('userData'), 'bin')))
+                const hasFfmpeg = !!(await this.resolveFfmpeg())
                 const hasJsRuntime = !!(await detectJsRuntime(join(app.getPath('userData'), 'bin')))
                 const current = this.statuses.get(key)
                 if (!current) return
@@ -1185,7 +1179,7 @@ class TorrentEngine {
     return extractEmbeddedCover(file.path)
   }
 
-  private async resolveFfmpeg() { return detectBinary(undefined, 'ffmpeg', join(app.getPath('userData'), 'bin')) }
+  private async resolveFfmpeg() { return (await resolveFfmpeg())?.ffmpeg ?? null }
 
   // ffprobe 优先（结构化 JSON，不受本地化影响）；缺失时退回解析 ffmpeg -i 的 stderr
   private async probeMedia(ffmpeg: string, input: string): Promise<MediaStreams> {
@@ -1209,6 +1203,17 @@ class TorrentEngine {
       const ffprobe = join(dirname(ffmpeg), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
       if (!existsSync(ffprobe)) return null
       return await probeStereoFromContainer(ffprobe, file.path)
+    } catch { return null }
+  }
+
+  // 进度条雪碧图：只对已完整下载的文件生成（未完成直接返回 null，不触发 ffmpeg）
+  async spriteFor(infoHash: string, filePath: string): Promise<SpriteMeta | null> {
+    try {
+      const file = this.findMediaFile(infoHash, filePath)
+      const total = toNumber(file.length)
+      const done = 'completedLength' in file ? toNumber(file.completedLength) : total
+      if (total <= 0 || done < total) return null
+      return await ensureSprite(file.path, total, statSync(file.path).mtimeMs)
     } catch { return null }
   }
 

@@ -16,6 +16,7 @@ import { createMediaCollection, listMediaCollections, removeMediaCollection, ren
 import { collectLaunchInputs, collectMediaLaunchInputs } from './infra/launch-inputs'
 import { clearTaskHistory, listTaskHistory, recordTaskHistory, type TaskHistoryDraft } from './stores/task-history'
 import { listRatings, setRating } from './stores/ratings'
+import { spriteDir } from './stores/sprite-store'
 import { createSmartCollection, listSmartCollections, removeSmartCollection, renameSmartCollection } from './stores/smart-collections'
 import type { SmartCollectionRules } from '../src/types'
 import { planPostAction } from './infra/post-action'
@@ -402,7 +403,11 @@ async function createWindow() {
   browseController.attach(mainWindow)
 
   // 渲染层加载完成后再投递排队中的外部输入（双击种子时应用可能还没起来）
-  mainWindow.webContents.on('did-finish-load', () => flushPendingInputs())
+  mainWindow.webContents.on('did-finish-load', () => {
+    flushPendingInputs()
+    // 开发版标题带上项目路径，避免把开发版与已安装版/其它副本的窗口搞混
+    if (!app.isPackaged) mainWindow?.setTitle(`BTViewer（开发版：${app.getAppPath()}）`)
+  })
 
   try {
     if (isDev) {
@@ -1062,6 +1067,12 @@ function setupIPC() {
     catch (error) { return { success: false, error: getErrorMessage(error) } }
   })
 
+  // 进度条雪碧图：仅已完整下载的文件才生成，返回 sprite:// 地址与格子排布
+  ipcMain.handle('sprite:get', async (_event, infoHash: string, filePath: string) => {
+    try { return { success: true, data: await torrentEngine.spriteFor(String(infoHash ?? ''), String(filePath ?? '')) } }
+    catch (error) { return { success: false, error: getErrorMessage(error) } }
+  })
+
   // 任务历史：完成任务 / 被移除任务的留档查询与清空
   ipcMain.handle('task-history:list', () => ({ success: true, data: listTaskHistory() }))
   ipcMain.handle('task-history:clear', () => {
@@ -1185,7 +1196,10 @@ function applyMagnetRegistration(enabled: boolean) {
 }
 
 // ai:// 供渲染层加载 WASM 运行时与模型（打包态 file:// 无法被 fetch）；需在 app ready 前注册为特权协议
-protocol.registerSchemesAsPrivileged([{ scheme: 'ai', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'ai', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  { scheme: 'sprite', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
+])
 
 app.whenReady().then(async () => {
   // 命令行诊断输出：打印到 stdout 后退出，不起窗口也不起 aria2（支持让用户直接发回这份文本）
@@ -1202,6 +1216,12 @@ app.whenReady().then(async () => {
     const url = new URL(request.url)
     const file = resolveAiAsset(url.hostname, decodeURIComponent(url.pathname.slice(1)), { mediapipe: aiRuntimeDir('mediapipe'), ort: aiRuntimeDir('ort'), models: aiModelsDir() })
     return file && existsSync(file) ? net.fetch(pathToFileURL(file).toString()) : new Response('Not Found', { status: 404 })
+  })
+  // 雪碧图只放行 userData/sprites 下的 <16 位 hex>.jpg，拒绝任何其它路径拼接
+  protocol.handle('sprite', (request) => {
+    const name = new URL(request.url).hostname
+    const file = join(spriteDir(), name)
+    return /^[a-f0-9]{16}\.jpg$/.test(name) && existsSync(file) ? net.fetch(pathToFileURL(file).toString()) : new Response('Not Found', { status: 404 })
   })
   // Windows 通知需要与打包配置一致的 AppUserModelID
   app.setAppUserModelId('com.btviewer.app')

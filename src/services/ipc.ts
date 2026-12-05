@@ -1,4 +1,4 @@
-import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
+import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
 import type { StereoMode } from './stereo3d'
 import type { DetectedFaceDraft, FaceView, PersonSummary } from './people'
 
@@ -95,6 +95,7 @@ export interface ElectronAPI {
   ratingsGet: () => Promise<IPCResult<Record<string, RatingEntry>>>
   ratingsSet: (key: string, stars: number) => Promise<IPCResult<Record<string, RatingEntry>>>
   stereoProbe: (infoHash: string, filePath: string) => Promise<StereoMode | null>
+  spriteGet: (infoHash: string, filePath: string) => Promise<IPCResult<SpriteMeta | null>>
   smartCollectionsList: () => Promise<IPCResult<SmartCollection[]>>
   smartCollectionCreate: (name: string, rules: SmartCollectionRules) => Promise<IPCResult<SmartCollection[]>>
   smartCollectionRename: (id: string, name: string) => Promise<IPCResult<SmartCollection[]>>
@@ -248,6 +249,7 @@ export const ipc: ElectronAPI = {
   ratingsGet: () => getElectronAPI().ratingsGet(),
   ratingsSet: (key, stars) => getElectronAPI().ratingsSet(key, stars),
   stereoProbe: (infoHash, filePath) => getElectronAPI().stereoProbe(infoHash, filePath),
+  spriteGet: (infoHash, filePath) => getElectronAPI().spriteGet(infoHash, filePath),
   smartCollectionsList: () => getElectronAPI().smartCollectionsList(),
   smartCollectionCreate: (name, rules) => getElectronAPI().smartCollectionCreate(name, rules),
   smartCollectionRename: (id, name) => getElectronAPI().smartCollectionRename(id, name),

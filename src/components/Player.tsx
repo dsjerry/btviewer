@@ -8,6 +8,7 @@ import { srtToVtt } from '../services/subtitle'
 import { episodeLabel, parseEpisode } from '../services/episode'
 import { pickAutoSubtitle, rankSubtitles, subtitleLanguage, type SubtitleCandidate } from '../services/subtitle-match'
 import { formatMark, parseMarksStore, skipDecision, updateMarksStore } from '../services/player-extras'
+import { spriteCell } from '../services/sprite-preview'
 import { stereoCropRect, stereoEqual, stereoFromName, stereoDisplay, STEREO_OFF, type StereoLayout, type StereoMode, type StereoOutput, type StereoProjection } from '../services/stereo3d'
 import { StereoGLRenderer, type StereoCamera } from '../services/stereo-gl'
 import { seriesKey } from '../services/episode'
@@ -15,7 +16,7 @@ import { seriesKey } from '../services/episode'
 import { byteOffsetFor } from '../../electron/engine/stream-priority'
 import type { GestureAction } from '../services/gesture'
 import { setPeopleAnalysisPaused } from '../services/people-runtime'
-import type { CompatAudioTrack, PlaylistEntry, SkipMarks, TorrentFileInfo } from '../types'
+import type { CompatAudioTrack, PlaylistEntry, SkipMarks, SpriteMeta, TorrentFileInfo } from '../types'
 
 type VjsPlayer = ReturnType<typeof videojs>
 // video.js 的 d.ts 不完整：漏掉了 .track（运行时存在）以及 TextTrack 的 mode/label，这里补齐类型
@@ -48,6 +49,57 @@ const VOLUME_KEY = 'btviewer-volume'
 const RATE_KEY = 'btviewer-rate'
 const savedVolume = () => { const value = Number(localStorage.getItem(VOLUME_KEY)); return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1 }
 const savedRate = () => { const value = Number(localStorage.getItem(RATE_KEY)); return [0.5, 0.75, 1, 1.25, 1.5, 2].includes(value) ? value : 1 }
+
+// 进度条雪碧图预览：hover 时在进度条上方显示对应格子与时间（替代 video.js 自带的时间气泡）。
+// 触屏不启用；格子图片在首次 hover 时才挂载，避免每次进播放器都拉取整张图
+function mountSpritePreview(player: VjsPlayer, meta: SpriteMeta): () => void {
+  const bar = player.el().querySelector<HTMLElement>('.vjs-progress-control')
+  if (!bar || window.matchMedia('(pointer: coarse)').matches) return () => undefined
+  const preview = document.createElement('div')
+  preview.className = 'btv-sprite-preview'
+  preview.hidden = true
+  const frame = document.createElement('div')
+  frame.className = 'btv-sprite-frame'
+  frame.style.width = `${meta.cellWidth}px`
+  frame.style.height = `${meta.cellHeight}px`
+  frame.style.backgroundSize = `${meta.columns * meta.cellWidth}px ${meta.rows * meta.cellHeight}px`
+  const time = document.createElement('span')
+  time.className = 'btv-sprite-time'
+  preview.append(frame, time)
+  bar.append(preview)
+  player.addClass('btv-sprite-on')
+  let raf = 0
+  let last: PointerEvent | null = null
+  const render = () => {
+    raf = 0
+    if (!last) return
+    const rect = bar.getBoundingClientRect()
+    if (!rect.width) return
+    const ratio = (last.clientX - rect.left) / rect.width
+    const cell = spriteCell(meta, ratio)
+    if (!frame.style.backgroundImage) frame.style.backgroundImage = `url("${meta.url}")`
+    frame.style.backgroundPosition = `${-cell.col * meta.cellWidth}px ${-cell.row * meta.cellHeight}px`
+    time.textContent = formatTime(ratio * meta.duration)
+    const half = meta.cellWidth / 2
+    preview.style.left = `${Math.min(rect.width - half, Math.max(half, last.clientX - rect.left))}px`
+    preview.hidden = false
+  }
+  const move = (event: PointerEvent) => {
+    if (event.pointerType === 'touch') return
+    last = event
+    if (!raf) raf = requestAnimationFrame(render)
+  }
+  const leave = () => { preview.hidden = true }
+  bar.addEventListener('pointermove', move)
+  bar.addEventListener('pointerleave', leave)
+  return () => {
+    cancelAnimationFrame(raf)
+    bar.removeEventListener('pointermove', move)
+    bar.removeEventListener('pointerleave', leave)
+    preview.remove()
+    if (!player.isDisposed()) player.removeClass('btv-sprite-on')
+  }
+}
 
 function formatTime(seconds: number) {
   const total = Math.max(0, Math.floor(seconds))
@@ -421,8 +473,9 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     const display = mode.layout === 'off' ? null : stereoDisplay(mode, video.videoWidth, video.videoHeight)
     // 播放器盒子固定为容器大小（fill 模式），画幅由 3D 渲染器/裁剪自行控制：
     // 非 3D 播放视频内容 contain 加黑边（不再随容器拉伸变形）；3D 模式保持 fill，
-    // 挤压封装的单眼裁剪依赖它拉伸回整帧比例
-    video.style.objectFit = display ? 'fill' : 'contain'
+    // 挤压封装的单眼裁剪依赖它拉伸回整帧比例；竖屏片源不可能是挤压的左右/上下封装，
+    // 即使误命中 3D 提示也必须保持 contain，否则会被横向拉伸
+    video.style.objectFit = display && video.videoWidth >= video.videoHeight ? 'fill' : 'contain'
     if (!display) {
       stopStereoGl()
       style.objectViewBox = ''
@@ -728,6 +781,16 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       })
       // 3D 视角：元数据就绪后应用裁剪与画幅（兼容播放换源后会再次触发）
       player.on('loadedmetadata', () => { if (active) applyStereoRef.current() })
+      // 进度条雪碧图：元数据就绪后延后 3 秒再取图（抽帧较重）；未完整下载的文件返回空，只保留时间条
+      player.one('loadedmetadata', () => {
+        window.setTimeout(() => {
+          if (!active || player.isDisposed()) return
+          void ipc.spriteGet(infoHash, file.path).then((result) => {
+            if (!active || player.isDisposed() || !result.success || !result.data) return
+            player.one('dispose', mountSpritePreview(player, result.data))
+          }).catch(() => undefined)
+        }, 3000)
+      })
       // 播完自动连播：切到播放列表中的下一个媒体（新文件未就绪时由探测重试逻辑接管）
       player.on('ended', () => {
         if (!active || !autoPlayRef.current) return

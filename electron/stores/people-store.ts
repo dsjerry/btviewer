@@ -2,10 +2,10 @@
 // ffmpeg 探测时长与单帧抽取。人脸检测与识别在渲染层完成（MediaPipe / ONNX Runtime Web），结果经 submitAnalysis 入库。
 import { app } from 'electron'
 import { execFile } from 'child_process'
-import { existsSync, readFileSync } from 'fs'
-import { dirname, join } from 'path'
+import { readFileSync } from 'fs'
+import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { detectBinary } from '../ytdlp/ytdlp-engine'
+import { resolveFfmpeg } from '../infra/binaries'
 import { writeJsonAtomic } from './storage'
 import { listLocalMedia } from './local-media'
 import { torrentEngine } from '../engine/torrent-engine'
@@ -83,14 +83,6 @@ async function completedVideoPaths(): Promise<string[]> {
   return [...paths]
 }
 
-async function resolveFfmpeg(): Promise<{ ffmpeg: string; ffprobe: string } | null> {
-  const custom = process.env.FFMPEG_PATH
-  const ffmpeg = custom && existsSync(custom) ? custom : await detectBinary(undefined, 'ffmpeg', join(app.getPath('userData'), 'bin'))
-  if (!ffmpeg) return null
-  const ffprobe = join(dirname(ffmpeg), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
-  return existsSync(ffprobe) ? { ffmpeg, ffprobe } : null
-}
-
 function run(binary: string, args: string[], timeoutMs: number): Promise<Buffer | null> {
   return new Promise((resolve) => {
     execFile(binary, args, { encoding: 'buffer', windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: timeoutMs }, (error, stdout) => {
@@ -108,7 +100,7 @@ async function probeDuration(ffprobe: string, path: string): Promise<number> {
 // 取下一个待分析视频及其时长；没有可分析的视频时返回 null
 export async function nextAnalysisJob(): Promise<{ key: string; path: string; duration: number } | null> {
   const binaries = await resolveFfmpeg()
-  if (!binaries) return null
+  if (!binaries?.ffprobe) return null
   const data = load()
   for (const path of await completedVideoPaths()) {
     if (data.analyzed[path] || failedKeys.has(path)) continue

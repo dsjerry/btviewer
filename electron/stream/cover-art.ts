@@ -1,11 +1,7 @@
 // 内嵌封面提取（B7）：MKV 附件 / MP4 covr / FLAC picture 等封面在 ffprobe 里表现为
 // disposition.attached_pic = 1 的视频流，用 ffmpeg 抽一帧出来即可，比截帧更准也更快。
-import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { app } from 'electron'
-import { detectBinary } from '../ytdlp/ytdlp-engine'
 import { logger } from '../infra/logger'
+import { resolveFfmpeg, runCapture } from '../infra/binaries'
 
 // 封面超过这个体积就不当作缩略图（缩略图存储单条上限 200KB，base64 还会膨胀 ~33%）
 const MAX_COVER_BYTES = 140 * 1024
@@ -50,28 +46,6 @@ export function mainVideoCodec(json: string): string {
     const video = streams.find((stream) => stream.codec_type === 'video' && !isImageCodec(stream.codec_name) && stream.disposition?.attached_pic !== 1)
     return (video?.codec_name || '').toLowerCase()
   } catch { return '' }
-}
-
-function runCapture(binary: string, args: string[], encoding: 'utf8' | 'buffer'): Promise<{ stdout: string | Buffer; stderr: string }> {
-  return new Promise((resolve) => {
-    execFile(binary, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: encoding as BufferEncoding }, (error, stdout, stderr) => {
-      resolve({ stdout: stdout ?? (encoding === 'buffer' ? Buffer.alloc(0) : ''), stderr: stderr || (error ? String(error.message) : '') })
-    })
-  })
-}
-
-// 应用内一键安装的 ffmpeg 目录；非 Electron 环境（单测）下拿不到就退回 PATH 探测
-function bundledBinaryDir(): string | undefined {
-  try { return join(app.getPath('userData'), 'bin') } catch { return undefined }
-}
-
-async function resolveFfmpeg() {
-  // 优先级：FFMPEG_PATH 环境变量 > 应用内安装目录 > PATH（与 aria2 的 ARIA2C_PATH 同款约定）
-  const custom = process.env.FFMPEG_PATH
-  const ffmpeg = custom && existsSync(custom) ? custom : await detectBinary(undefined, 'ffmpeg', bundledBinaryDir())
-  if (!ffmpeg) return null
-  const ffprobe = join(dirname(ffmpeg), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')
-  return { ffmpeg, ffprobe: existsSync(ffprobe) ? ffprobe : null }
 }
 
 // 返回 data URL；没有内嵌封面、没有 ffmpeg 或封面过大时返回 null（调用方回退到截帧）
