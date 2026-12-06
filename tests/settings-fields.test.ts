@@ -7,12 +7,18 @@ describe('validateField', () => {
     expect(validateField('proxy', 'socks5://127.0.0.1:1080', {})).toBe('')
     expect(validateField('speedLimit', '10M', {})).toBe('')
     expect(validateField('listenPort', '6881-6999', {})).toBe('')
+    expect(validateField('opensubtitlesApiKey', 'abc123', {})).toBe('')
   })
 
   it('空值视为「使用默认」，不算错误', () => {
-    for (const field of ['trackers', 'proxy', 'speedLimit', 'listenPort'] as const) {
+    for (const field of ['trackers', 'proxy', 'speedLimit', 'listenPort', 'opensubtitlesApiKey'] as const) {
       expect(validateField(field, '   ', {})).toBe('')
     }
+  })
+
+  it('字幕 API Key 只限制长度', () => {
+    expect(validateField('opensubtitlesApiKey', 'x'.repeat(64), {})).toBe('')
+    expect(validateField('opensubtitlesApiKey', 'x'.repeat(65), {})).toContain('64')
   })
 
   it('拒绝非法 tracker 与代理', () => {
@@ -43,6 +49,7 @@ describe('fieldPatch', () => {
 
   it('文本字段去空格后提交', () => {
     expect(fieldPatch('proxy', '  http://127.0.0.1:7890 ', current)).toEqual({ proxy: 'http://127.0.0.1:7890' })
+    expect(fieldPatch('opensubtitlesApiKey', '  abc123  ', current)).toEqual({ opensubtitlesApiKey: 'abc123' })
   })
 
   it('限速空值归一化为 0（aria2 的不限速）', () => {

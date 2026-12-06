@@ -6,9 +6,11 @@ import { ipc } from '../services/ipc'
 import { t } from '../services/i18n'
 import { srtToVtt } from '../services/subtitle'
 import { episodeLabel, parseEpisode } from '../services/episode'
-import { pickAutoSubtitle, rankSubtitles, subtitleLanguage, type SubtitleCandidate } from '../services/subtitle-match'
+import { pickAutoSubtitle, rankSubtitles, subtitleLanguage, type SubtitleCandidate as LocalSubtitleCandidate } from '../services/subtitle-match'
 import { formatMark, parseMarksStore, skipDecision, updateMarksStore } from '../services/player-extras'
 import { spriteCell } from '../services/sprite-preview'
+import { cleanSubtitleQuery } from '../services/subtitle-query'
+import { SUBTITLE_ERROR } from '../services/subtitle-errors'
 import { stereoCropRect, stereoEqual, stereoFromName, stereoDisplay, STEREO_OFF, type StereoLayout, type StereoMode, type StereoOutput, type StereoProjection } from '../services/stereo3d'
 import { StereoGLRenderer, type StereoCamera } from '../services/stereo-gl'
 import { seriesKey } from '../services/episode'
@@ -16,7 +18,7 @@ import { seriesKey } from '../services/episode'
 import { byteOffsetFor } from '../../electron/engine/stream-priority'
 import type { GestureAction } from '../services/gesture'
 import { setPeopleAnalysisPaused } from '../services/people-runtime'
-import type { CompatAudioTrack, PlaylistEntry, SkipMarks, SpriteMeta, TorrentFileInfo } from '../types'
+import type { CompatAudioTrack, PlaylistEntry, SkipMarks, SpriteMeta, SubtitleCandidate as OnlineSubtitleCandidate, TorrentFileInfo } from '../types'
 
 type VjsPlayer = ReturnType<typeof videojs>
 // video.js 的 d.ts 不完整：漏掉了 .track（运行时存在）以及 TextTrack 的 mode/label，这里补齐类型
@@ -97,6 +99,7 @@ function mountSpritePreview(player: VjsPlayer, meta: SpriteMeta): () => void {
     bar.removeEventListener('pointermove', move)
     bar.removeEventListener('pointerleave', leave)
     preview.remove()
+    frame.style.backgroundImage = ''
     if (!player.isDisposed()) player.removeClass('btv-sprite-on')
   }
 }
@@ -107,6 +110,28 @@ function formatTime(seconds: number) {
   const mm = String(Math.floor((total % 3600) / 60)).padStart(2, '0')
   const ss = String(total % 60).padStart(2, '0')
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+// 在线字幕的错误码 → 当前界面语言的文案；未知错误也给一句人话，不把原始异常抛给用户
+function subtitleErrorText(code?: string): string {
+  switch (code) {
+    case SUBTITLE_ERROR.noKey: return t('player.subtitleNoKey')
+    case SUBTITLE_ERROR.invalidKey: return t('player.subtitleInvalidKey')
+    case SUBTITLE_ERROR.forbidden: return t('player.subtitleForbidden')
+    case SUBTITLE_ERROR.quota: return t('player.subtitleQuota')
+    case SUBTITLE_ERROR.network: return t('player.subtitleNetwork')
+    case SUBTITLE_ERROR.server: return t('player.subtitleServer')
+    case SUBTITLE_ERROR.badRequest: return t('player.subtitleBadRequest')
+    case SUBTITLE_ERROR.unsupported: return t('player.subtitleUnsupported')
+    case SUBTITLE_ERROR.notFound: return t('player.subtitleNotFound')
+    case SUBTITLE_ERROR.downloadFailed: return t('player.subtitleDownloadFailed')
+    default: return t('player.subtitleUnknown')
+  }
+}
+
+function formatDownloadCount(count: number): string {
+  const value = Math.max(0, Number(count) || 0)
+  return value >= 10000 ? `${(value / 1000).toFixed(1)}k` : String(value)
 }
 
 type StreamState = 'ready' | 'waiting' | 'failed'
@@ -133,14 +158,26 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
   const [statusText, setStatusText] = useState(t('player.preparing'))
   const [error, setError] = useState<string | null>(null)
   const [resumeNotice, setResumeNotice] = useState<string | null>(null)
-  const [subtitleItems, setSubtitleItems] = useState<Array<SubtitleCandidate & { url: string }>>([])
+  const [subtitleItems, setSubtitleItems] = useState<Array<LocalSubtitleCandidate & { url: string }>>([])
   const [autoPlay, setAutoPlay] = useState(() => localStorage.getItem('btviewer-autoplay') !== 'off')
   const subtitleInputRef = useRef<HTMLInputElement>(null)
   const localSubtitleUrlsRef = useRef<string[]>([])
   // 新加载的本地字幕默认直接显示：挂载轨的副作用读取该名字优先匹配
   const pendingLocalSubtitleRef = useRef<string | null>(null)
+
   // 字幕面板（B5）：轨道切换、字号/位置/背景、延迟
   const [subtitleOpen, setSubtitleOpen] = useState(false)
+  // 在线字幕（1.6）：本地/在线分段、搜索词与结果、下载状态
+  const [subtitleTab, setSubtitleTab] = useState<'local' | 'online'>('local')
+  const [onlineQuery, setOnlineQuery] = useState(() => cleanSubtitleQuery(file.name).title)
+  const [onlineCandidates, setOnlineCandidates] = useState<OnlineSubtitleCandidate[]>([])
+  const [onlineCached, setOnlineCached] = useState<OnlineSubtitleCandidate[]>([])
+  const [onlineLoading, setOnlineLoading] = useState(false)
+  const [onlineDownloading, setOnlineDownloading] = useState<string | null>(null)
+  const [onlineSearched, setOnlineSearched] = useState(false)
+  const [onlineError, setOnlineError] = useState<string | null>(null)
+  // 请求代次：切集/切文件后丢弃上一部还在路上的搜索结果
+  const onlineRequestRef = useRef(0)
   const [activeTrack, setActiveTrack] = useState(-1)
   const [cueDelay, setCueDelay] = useState(0)
   const cueDelayRef = useRef(0)
@@ -250,11 +287,11 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     void (async () => {
       // 先按「属于当前视频」的程度排序（同名 > 同集 > 整季包 > 其它），再取 URL
       const ranked = rankSubtitles(file.name, subtitles)
-      const items: Array<SubtitleCandidate & { url: string }> = []
+      const items: Array<LocalSubtitleCandidate & { url: string }> = []
       for (const candidate of ranked) {
         try { items.push({ ...candidate, url: await ipc.getSubtitleUrl(infoHash, candidate.path) }) } catch { /* 单个字幕不可用不影响其它 */ }
       }
-      if (active) setSubtitleItems(items)
+      if (active) setSubtitleItems((current) => [...current.filter((item) => item.path.startsWith('online:')), ...items])
     })()
     return () => { active = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -269,14 +306,67 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       const result = await ipc.getLocalSubtitles(localPath).catch(() => null)
       const files = result?.success && result.data ? result.data : []
       const ranked = rankSubtitles(file.name, files)
-      const items: Array<SubtitleCandidate & { url: string }> = []
+      const items: Array<LocalSubtitleCandidate & { url: string }> = []
       for (const candidate of ranked) {
         try { items.push({ ...candidate, url: await ipc.getLocalMediaUrl(candidate.path) }) } catch { /* 单个字幕不可用不影响其它 */ }
       }
-      if (active) setSubtitleItems(items)
+      if (active) setSubtitleItems((current) => [...current.filter((item) => item.path.startsWith('online:')), ...items])
     })()
     return () => { active = false }
   }, [infoHash, file.localPath, file.name])
+
+  // 切换视频：重置在线字幕的搜索词/结果，避免把上一部的候选带过来
+  useEffect(() => {
+    onlineRequestRef.current += 1
+    setOnlineQuery(cleanSubtitleQuery(file.name).title)
+    setOnlineCandidates([])
+    setOnlineCached([])
+    setOnlineLoading(false)
+    setOnlineDownloading(null)
+    setOnlineSearched(false)
+    setOnlineError(null)
+    setSubtitleTab('local')
+    setSubtitleItems([])
+    setActiveTrack(-1)
+    pendingLocalSubtitleRef.current = null
+  }, [file.name, file.path])
+
+  // 第二次播放同一视频：自动挂载最近下载的字幕（缓存命中，不联网），保证「已下载字幕自动选中」
+  useEffect(() => {
+    if (file.remote) return
+    let active = true
+    const path = file.path
+    void (async () => {
+      const cached = await ipc.subtitleCached(infoHash, path).catch(() => null)
+      const candidate = cached?.success && cached.data?.[0]
+      if (!active || !candidate) return
+      const result = await ipc.subtitleDownload(infoHash, path, candidate).catch(() => null)
+      if (!active || fileRef.current.path !== path || !result?.success || !result.data) return
+      const { text, ext, candidate: saved } = result.data
+      const vtt = ext === 'vtt' ? text : srtToVtt(text)
+      const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }))
+      localSubtitleUrlsRef.current.push(url)
+      const baseName = saved.release.replace(/\.[^.]+$/, '') || `subtitle-${saved.id}`
+      const name = `${baseName} [OpenSubtitles ${saved.language.toUpperCase()}]`
+      pendingLocalSubtitleRef.current = name
+      setSubtitleItems((items) => [
+        { name, path: `online:${saved.id}`, url, language: saved.language.toUpperCase(), score: 100 },
+        ...items.filter((item) => item.path !== `online:${saved.id}`)
+      ])
+      setOnlineCached((items) => items.some((item) => item.id === saved.id) ? items : [{ ...saved, downloaded: true }, ...items])
+    })()
+    return () => { active = false }
+  }, [infoHash, file.path, file.remote])
+
+  // 打开在线分段时列出已下载字幕：只读本地缓存，不联网（未配 Key 也能看到已缓存条目）
+  useEffect(() => {
+    if (!subtitleOpen || subtitleTab !== 'online' || file.remote) return
+    let active = true
+    void ipc.subtitleCached(infoHash, file.path).then((result) => {
+      if (active && result.success && result.data) setOnlineCached(result.data)
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [subtitleOpen, subtitleTab, infoHash, file.path, file.remote])
 
   // 字幕轨挂载：等播放器与字幕 URL 都就绪后执行；按匹配度自动选中首选（本地加载的字幕优先）
   useEffect(() => {
@@ -323,6 +413,64 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
         setSubtitleItems((items) => [{ name, path: `local:${name}`, url, language: subtitleLanguage(chosen.name), score: 100 }, ...items.filter((item) => item.name !== name)])
       } catch { /* 读取失败静默忽略 */ }
     })()
+  }
+
+  // 在线字幕：搜索。搜索词默认取文件名清洗结果，用户可改；结果由主进程排序后返回
+  const searchOnlineSubtitles = async () => {
+    if (file.remote || onlineLoading) return
+    const query = onlineQuery.trim()
+    if (!query) return
+    const requestId = ++onlineRequestRef.current
+    setOnlineLoading(true)
+    setOnlineError(null)
+    setOnlineSearched(true)
+    setOnlineCandidates([])
+    try {
+      const result = await ipc.subtitleSearch(infoHash, file.path, query)
+      if (requestId !== onlineRequestRef.current) return
+      if (!result.success || !result.data) { setOnlineError(result.error || SUBTITLE_ERROR.unknown); return }
+      setOnlineCandidates(result.data.candidates)
+      setOnlineCached(result.data.cached)
+      setOnlineQuery(result.data.query)
+    } catch {
+      setOnlineError(SUBTITLE_ERROR.network)
+    } finally {
+      setOnlineLoading(false)
+    }
+  }
+
+  // 在线字幕：下载 → 转 VTT → 走本地字幕同一条 blob 挂载通道，并自动选中
+  const downloadOnlineSubtitle = async (candidate: OnlineSubtitleCandidate) => {
+    if (file.remote || onlineDownloading) return
+    if (/^(ass|ssa|sub)$/i.test(candidate.format)) { pushToast(t('player.subtitleUnsupported')); return }
+    const path = file.path
+    setOnlineDownloading(candidate.id)
+    setOnlineError(null)
+    try {
+      const result = await ipc.subtitleDownload(infoHash, path, candidate)
+      // 下载期间切了集：不要把这个字幕挂到下一部视频上
+      if (fileRef.current.path !== path) return
+      if (!result.success || !result.data) { setOnlineError(result.error || SUBTITLE_ERROR.downloadFailed); return }
+      const { text, ext, candidate: saved } = result.data
+      const vtt = ext === 'vtt' ? text : srtToVtt(text)
+      const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }))
+      localSubtitleUrlsRef.current.push(url)
+      const baseName = saved.release.replace(/\.[^.]+$/, '') || `subtitle-${saved.id}`
+      const name = `${baseName} [OpenSubtitles ${saved.language.toUpperCase()}]`
+      pendingLocalSubtitleRef.current = name
+      setSubtitleItems((items) => [
+        { name, path: `online:${saved.id}`, url, language: saved.language.toUpperCase(), score: 100 },
+        ...items.filter((item) => item.path !== `online:${saved.id}`)
+      ])
+      setOnlineCached((items) => [{ ...saved, downloaded: true }, ...items.filter((item) => item.id !== saved.id)])
+      setOnlineCandidates((items) => items.filter((item) => item.id !== saved.id))
+      pushToast(t('player.subtitleLoaded'))
+      setSubtitleTab('local')
+    } catch {
+      setOnlineError(SUBTITLE_ERROR.network)
+    } finally {
+      setOnlineDownloading(null)
+    }
   }
 
   const showToast = (text: string | null) => {
@@ -688,6 +836,11 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
             }
           }
           const stereoMenu = new BtvStereoMenuButton(player, { title: t('player.stereoSection'), controlText: t('player.stereoSection') })
+          // 分组标题只是视觉分隔：摘掉 Video.js 给它们挂的“点击收起菜单”监听，点标题不会误关菜单
+          const menuApi = stereoMenu as unknown as { menu?: { removeEventListenerForItem?: (item: unknown) => void } }
+          for (const entry of entries) {
+            if (!entry.mode) menuApi.menu?.removeEventListenerForItem?.(entry.item)
+          }
           stereoMenu.addClass('vjs-btv-stereo')
           stereoMenuRef.current = stereoMenu
           addBeforeFullscreen(stereoMenu)
@@ -1117,6 +1270,27 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     } finally { setProbingAudio(false) }
   }
 
+  // 在线字幕候选行：整行可点，ASS/SSA 直接提示不支持换 SRT
+  const renderOnlineCandidate = (candidate: OnlineSubtitleCandidate, cached = false) => {
+    const unsupported = /^(ass|ssa|sub)$/i.test(candidate.format)
+    const busy = onlineDownloading === candidate.id
+    return (
+      <button key={candidate.id} type="button" className={`subtitle-online-row ${cached ? 'is-cached' : ''} ${unsupported ? 'is-unsupported' : ''}`} onClick={() => void downloadOnlineSubtitle(candidate)} disabled={busy} title={unsupported ? t('player.subtitleUnsupported') : candidate.release}>
+        <span className="subtitle-online-release">{candidate.release}</span>
+        <span className="subtitle-online-meta">
+          <span>{candidate.language.toUpperCase()}</span>
+          <span>·</span>
+          <span>OpenSubtitles</span>
+          <span>·</span>
+          <span>{t('player.subtitleDownloadsCount', { count: formatDownloadCount(candidate.downloads) })}</span>
+          <span className="subtitle-online-format">{candidate.format.toUpperCase()}</span>
+          {cached && <span className="subtitle-online-badge">{t('player.subtitleDownloaded')}</span>}
+          {busy && <span className="subtitle-online-badge">{t('player.subtitleDownloading')}</span>}
+        </span>
+      </button>
+    )
+  }
+
   return <div className="player-page"><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-help"><span className="gesture-badge" tabIndex={0}>● {t('player.gestureBadge')}</span><span className="gesture-help-tooltip" role="tooltip"><strong>{t('player.gestureHelpTitle')}</strong><ul><li>{t('player.gestureHelpPalm')}</li><li>{t('player.gestureHelpPoint')}</li><li>{t('player.gestureHelpFist')}</li></ul><small>{t('player.gestureBadgeTitle')}</small></span></span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={() => setSubtitleOpen((value) => !value)} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={() => setExtrasOpen((value) => !value)} title={t('player.extrasTitle')}>{t('player.extras')}</button>{!file.remote && <button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>}{extrasOpen && <div className="subtitle-panel extras-panel">
   <div className="subtitle-panel-head"><span>{t('player.settings')}</span><button className="subtitle-close" onClick={() => setExtrasOpen(false)} aria-label={t('player.closeSettings')}>×</button></div>
   <div className="extras-section">
@@ -1172,22 +1346,51 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     </div>
   </div>
 </div>}{subtitleOpen && <div className="subtitle-panel">
-  <div className="subtitle-panel-head"><span>字幕</span><button className="subtitle-close" onClick={() => setSubtitleOpen(false)} aria-label="关闭字幕面板">×</button></div>
-  <div className="subtitle-tracks">
-    <button className={`subtitle-track ${activeTrack < 0 ? 'is-active' : ''}`} onClick={() => showTrack(-1)}>{t('player.subtitleOff')}</button>
-    {subtitleItems.map((item, index) => (
-      <button key={item.path} className={`subtitle-track ${activeTrack === index ? 'is-active' : ''}`} onClick={() => showTrack(index)} title={item.name}>
-        <span className="subtitle-track-name">{item.name}</span>
-        {item.language && <span className="subtitle-track-lang">{item.language}</span>}
-      </button>
-    ))}
-    {!subtitleItems.length && <span className="subtitle-empty">{t('player.subtitleEmpty')}</span>}
+  <div className="subtitle-panel-head">
+    <span>{t('player.subtitle')}</span>
+    <button className="subtitle-close" onClick={() => setSubtitleOpen(false)} aria-label={t('player.closeSubtitlePanel')}>×</button>
   </div>
-  <div className="subtitle-actions"><button className="small-button" onClick={() => subtitleInputRef.current?.click()}>{t('player.loadSubtitle')}</button><span className="subtitle-hint">{t('player.subtitleFormats')}</span></div>
-  <div className="subtitle-setting"><label>{t('player.delay')}</label><div className="subtitle-delay"><button onClick={() => changeDelay(-0.5)}>−0.5s</button><span>{cueDelay > 0 ? '+' : ''}{cueDelay.toFixed(1)}s</span><button onClick={() => changeDelay(0.5)}>+0.5s</button><button onClick={() => changeDelay(-cueDelay)}>{t('player.reset')}</button></div></div>
-  <div className="subtitle-setting"><label>{t('player.fontSize')}</label><input type="range" min={0.6} max={2} step={0.1} value={cueStyle.scale} onChange={(event) => updateCueStyle({ scale: Number(event.target.value) })} /><span>{Math.round(cueStyle.scale * 100)}%</span></div>
-  <div className="subtitle-setting"><label>{t('player.position')}</label><input type="range" min={0} max={30} step={1} value={cueStyle.bottom} onChange={(event) => updateCueStyle({ bottom: Number(event.target.value) })} /><span>{cueStyle.bottom}%</span></div>
-  <div className="subtitle-setting"><label>{t('player.background')}</label><input type="range" min={0} max={90} step={5} value={cueStyle.bg} onChange={(event) => updateCueStyle({ bg: Number(event.target.value) })} /><span>{cueStyle.bg}%</span></div>
+  {!file.remote && <div className="subtitle-tabs" role="tablist">
+    <button type="button" role="tab" aria-selected={subtitleTab === 'local'} className={`subtitle-tab ${subtitleTab === 'local' ? 'is-active' : ''}`} onClick={() => setSubtitleTab('local')}>{t('player.subtitleLocal')}</button>
+    <button type="button" role="tab" aria-selected={subtitleTab === 'online'} className={`subtitle-tab ${subtitleTab === 'online' ? 'is-active' : ''}`} onClick={() => setSubtitleTab('online')}>{t('player.subtitleOnline')}</button>
+  </div>}
+  {!file.remote && subtitleTab === 'online' ? (
+    <div className="subtitle-online">
+      <div className="subtitle-search-row">
+        <input type="text" value={onlineQuery} onChange={(event) => setOnlineQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void searchOnlineSubtitles() }} placeholder={t('player.subtitleSearchPlaceholder')} aria-label={t('player.subtitleSearchPlaceholder')} spellCheck={false} />
+        <button type="button" className="small-button" onClick={() => void searchOnlineSubtitles()} disabled={onlineLoading || !onlineQuery.trim()}>{onlineLoading ? t('player.subtitleSearching') : t('player.subtitleSearch')}</button>
+      </div>
+      <p className="subtitle-hint">{t('player.subtitleOnlineHint')}</p>
+      {onlineError && <p className="subtitle-online-error">{subtitleErrorText(onlineError)}</p>}
+      {onlineCached.length > 0 && <div className="subtitle-online-group">
+        <div className="subtitle-online-title">{t('player.subtitleCachedTitle')}</div>
+        {onlineCached.map((candidate) => renderOnlineCandidate(candidate, true))}
+      </div>}
+      {onlineCandidates.length > 0 && <div className="subtitle-online-group">
+        <div className="subtitle-online-title">{t('player.subtitleResultsTitle')}</div>
+        {onlineCandidates.map((candidate) => renderOnlineCandidate(candidate))}
+      </div>}
+      {!onlineLoading && !onlineError && !onlineCached.length && !onlineCandidates.length && onlineSearched && <p className="subtitle-empty">{t('player.subtitleNoResults')}</p>}
+    </div>
+  ) : (
+    <>
+      <div className="subtitle-tracks">
+        <button className={`subtitle-track ${activeTrack < 0 ? 'is-active' : ''}`} onClick={() => showTrack(-1)}>{t('player.subtitleOff')}</button>
+        {subtitleItems.map((item, index) => (
+          <button key={item.path} className={`subtitle-track ${activeTrack === index ? 'is-active' : ''}`} onClick={() => showTrack(index)} title={item.name}>
+            <span className="subtitle-track-name">{item.name}</span>
+            {item.language && <span className="subtitle-track-lang">{item.language}</span>}
+          </button>
+        ))}
+        {!subtitleItems.length && <span className="subtitle-empty">{t('player.subtitleEmpty')}</span>}
+      </div>
+      <div className="subtitle-actions"><button className="small-button" onClick={() => subtitleInputRef.current?.click()}>{t('player.loadSubtitle')}</button><span className="subtitle-hint">{t('player.subtitleFormats')}</span></div>
+      <div className="subtitle-setting"><label>{t('player.delay')}</label><div className="subtitle-delay"><button onClick={() => changeDelay(-0.5)}>−0.5s</button><span>{cueDelay > 0 ? '+' : ''}{cueDelay.toFixed(1)}s</span><button onClick={() => changeDelay(0.5)}>+0.5s</button><button onClick={() => changeDelay(-cueDelay)}>{t('player.reset')}</button></div></div>
+      <div className="subtitle-setting"><label>{t('player.fontSize')}</label><input type="range" min={0.6} max={2} step={0.1} value={cueStyle.scale} onChange={(event) => updateCueStyle({ scale: Number(event.target.value) })} /><span>{Math.round(cueStyle.scale * 100)}%</span></div>
+      <div className="subtitle-setting"><label>{t('player.position')}</label><input type="range" min={0} max={30} step={1} value={cueStyle.bottom} onChange={(event) => updateCueStyle({ bottom: Number(event.target.value) })} /><span>{cueStyle.bottom}%</span></div>
+      <div className="subtitle-setting"><label>{t('player.background')}</label><input type="range" min={0} max={90} step={5} value={cueStyle.bg} onChange={(event) => updateCueStyle({ bg: Number(event.target.value) })} /><span>{cueStyle.bg}%</span></div>
+    </>
+  )}
 </div>}</header><input ref={subtitleInputRef} type="file" accept=".srt,.vtt,text/vtt" hidden onChange={(event) => { loadLocalSubtitle(event.target.files); event.target.value = '' }} /><div className="player-stage" style={{ '--cue-scale': cueStyle.scale, '--cue-bottom': `${cueStyle.bottom}%`, '--cue-bg': `rgba(0,0,0,${cueStyle.bg / 100})` } as React.CSSProperties}><div ref={containerRef} className="player-container" />{!loading && !error && <div className="player-side-tools"><button type="button" className="side-tool" onClick={() => void snapshot()} title={t('player.snapshotTitle')} aria-label={t('player.snapshotTitle')}><svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2c0-.66.54-1.2 1.2-1.2h1.9l1-1.5h4.8l1 1.5h1.9c.66 0 1.2.54 1.2 1.2v6.6a1.2 1.2 0 01-1.2 1.2H3.2A1.2 1.2 0 012 11.8z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /><circle cx="8" cy="8.4" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></button><button type="button" className={`side-tool ${recording ? 'is-recording' : ''}`} onClick={() => (recording ? stopRecording() : void startRecording())} title={recording ? t('player.recordStop') : t('player.recordStart')} aria-label={recording ? t('player.recordStop') : t('player.recordStart')}>{recording ? <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2" fill="currentColor" /></svg> : <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></svg>}</button></div>}{loading && compat.phase !== 'running' && compat.phase !== 'preparing' && <div className="player-overlay"><div className="loading-spinner" /><span>{statusText}</span></div>}{(compat.phase === 'preparing' || compat.phase === 'running') && <div className="player-overlay"><div className="loading-spinner" /><span>{compat.phase === 'preparing' ? t('player.compatPreparing') : t('player.compatRunning', { percent: compat.percent })}</span><small className="compat-reason">{compat.message}</small><button className="secondary-action" onClick={cancelCompatPlayback}>{t('player.cancel')}</button></div>}{error && compat.phase !== 'running' && compat.phase !== 'preparing' && <div className="player-overlay player-error"><span>{error}</span><div className="player-error-actions"><button className="secondary-action" onClick={() => void startCompatPlayback()}>{t('player.compatButton')}</button><button className="secondary-action" onClick={onBack}>{t('player.backToLibrary')}</button></div></div>}{compat.phase === 'error' && <div className="player-overlay player-error"><span>{compat.message}</span><div className="player-error-actions"><button className="secondary-action" onClick={() => setCompat((prev) => ({ ...prev, phase: 'idle' }))}>{t('player.close')}</button></div></div>}{!loading && !error && (resumeNotice || toast) && <div className="resume-toast">{toast || resumeNotice}</div>}{recording && <div className="record-badge"><span />REC {formatTime(recordSeconds)}</div>}</div></div>
 }
 export default Player

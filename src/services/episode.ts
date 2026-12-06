@@ -18,7 +18,7 @@ const EPISODE_ONLY: RegExp[] = [
 // 归集键要切掉的位置：季集标记、季标记、年份（各版本压制组写法不一，切得越早越稳）
 const SERIES_CUT = /(?:^|[^a-z0-9])(?:s\d{1,2}(?:[\s._-]*e\d{1,3})?|\d{1,2}x\d{1,3}|第\s*\d{1,3}\s*[季集话話]|ep?[\s._-]?\d{1,3})(?![0-9])/i
 // 压制/编码/音轨噪声：这些标记在不同版本间不一致，归集时必须忽略（否则同剧不同版本归不到一起）
-const NOISE_TOKENS = /\b(2160p|1080[pi]|720p|576p|480p|4k|uhd|hdr10\+?|hdr|sdr|10bit|8bit|bluray|blu-ray|bdrip|brrip|web-dl|webrip|web-rip|hdtv|hdrip|dvdrip|remux|proper|repack|extended|imax|x264|x265|h\.?264|h\.?265|hevc|avc|av1|vp9|xvid|divx|aac|ac3|eac3|ddp|dts|truehd|atmos|flac|mp3|opus|vorbis|\d\.\dch?|\d+ch)\b/gi
+export const NOISE_TOKENS = /\b(2160p|1080[pi]|720p|576p|480p|4k|uhd|hdr10\+?|hdr|sdr|dv|10bit|8bit|bluray|blu-ray|bdrip|brrip|web-dl|webrip|web-rip|hdtv|hdrip|dvdrip|remux|proper|repack|extended|imax|x264|x265|h\.?264|h\.?265|hevc|avc|av1|vp9|xvid|divx|aac\d(?:\.\d)?(?:ch)?|ac3\d(?:\.\d)?|eac3\d(?:\.\d)?|ddp\d(?:\.\d)?|dts\d(?:\.\d)?|truehd\d(?:\.\d)?|aac|ac3|eac3|ddp|dts[-.]?hd(?:[.\s-]*ma)?|dts|truehd|atmos|flac|mp3|opus|vorbis|\d\.\d(?:ch)?|\d+ch)\b/gi
 const QUALITY_MARKER = /(2160p|1080[pi]|720p|480p|4k|uhd|hdr|bluray|blu-ray|bdrip|brrip|web-?dl|webrip|hdtv|hdrip|dvdrip|remux|x26[45]|h\.?26[45]|hevc|avc|av1)/i
 
 export function parseEpisode(name: string): EpisodeTag | null {
@@ -38,6 +38,14 @@ function stripExtension(name: string) {
   const lower = name.toLowerCase()
   const index = lower.lastIndexOf('.')
   return index > 0 ? name.slice(0, index) : name
+}
+
+// 去掉季集标记及其后的版本信息（在线字幕搜索词用）：与 seriesKey 共用同一套边界，
+// 避免「S01E02」这类标记被带进搜索词里。
+export function removeEpisodeMarker(name: string, stripExt = true): string {
+  const base = stripExt ? stripExtension(name) : name
+  const cut = SERIES_CUT.exec(base)
+  return cut && cut.index > 0 ? base.slice(0, cut.index) : base
 }
 
 // 同一部剧的归集键：切掉季集与年份，再去掉压制/编码噪声后归一化（小写、分隔符统一为空格）

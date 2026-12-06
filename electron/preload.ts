@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BrowseBounds, ProxyTarget, SmartCollectionRules, SniffedMedia } from '../src/types'
 // 类型单一来源：接口定义在 src/services/ipc.ts，这里注解后方法签名不匹配会在编译期暴露
 import type { ElectronAPI } from '../src/services/ipc'
-import type { AiModelId, CompatProgressEvent, GlobalStat, SpriteMeta, TorrentStatus } from '../src/types'
+import type { AiModelId, CompatProgressEvent, GlobalStat, TorrentStatus } from '../src/types'
 import type { DetectedFaceDraft } from '../src/services/people'
 
 const electronAPI: ElectronAPI = {
@@ -118,6 +118,9 @@ const electronAPI: ElectronAPI = {
   mediaCollectionUpdateItems: (id: string, items: { type: 'task' | 'local'; id: string }[], action: 'add' | 'remove') => ipcRenderer.invoke('media-collections:update-items', id, items, action),
   getLocalMediaUrl: (localPath: string) => ipcRenderer.invoke('local:media-url', localPath),
   getLocalSubtitles: (videoPath: string) => ipcRenderer.invoke('local:subtitles', videoPath),
+  subtitleSearch: (infoHash: string, filePath: string, query?: string) => ipcRenderer.invoke('subtitle:search', infoHash, filePath, query),
+  subtitleDownload: (infoHash: string, filePath: string, candidate: Parameters<ElectronAPI['subtitleDownload']>[2]) => ipcRenderer.invoke('subtitle:download', infoHash, filePath, candidate),
+  subtitleCached: (infoHash: string, filePath: string) => ipcRenderer.invoke('subtitle:cached', infoHash, filePath),
   pickDownloadDir: () => ipcRenderer.invoke('dialog:pick-download-dir'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke('settings:set', patch),

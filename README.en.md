@@ -19,7 +19,8 @@ BTViewer is an Electron + React desktop downloader and media player. It supports
 - Parse magnets and `.torrent` files; save tasks, stream while downloading, or download selected files (aria2c)
 - HTTP(S) / FTP direct downloads, Metalink, and HLS and video sites (yt-dlp)
 - Local media import (ffmpeg probing), custom collections, search, filters and sorting in the media library
-- Built-in player with resume playback, cross-task playlists, subtitles and compatibility playback (Video.js, ffmpeg transcoding)
+- Built-in player with resume playback, cross-task playlists, progress-bar sprite previews, local/online subtitles and compatibility playback (Video.js, ffmpeg transcoding)
+- Online subtitles: the subtitle panel has Local / Online tabs; add an OpenSubtitles API key in Settings to search by title. Downloaded subtitles are cached locally for offline replay
 - Optional AI features (models downloaded on demand; everything runs locally):
   - **Gesture control** (MediaPipe HandLandmarker): camera-based hand gestures on the player page — open palm to play/pause, swipe the index finger to seek, fist to mute
   - **People collections** (MediaPipe FaceLandmarker + SFace / ONNX Runtime Web): analyses downloaded videos in the background, groups people by face similarity, supports naming, merging, splitting and filtering by person

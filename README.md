@@ -19,7 +19,8 @@ BTViewer 是一款基于 Electron + React 的桌面下载与媒体播放应用�
 - 解析磁力和 `.torrent`，可保存任务、边下边播或下载所选文件（aria2c）
 - 支持 HTTP(S) / FTP 直链、Metalink，以及 HLS 和视频站点（yt-dlp）
 - 媒体库支持本地媒体导入（ffmpeg 探测）、自定义合集、搜索、筛选与排序
-- 内置播放器支持续播、跨任务播放列表、字幕及兼容播放（Video.js、ffmpeg 转码）
+- 内置播放器支持续播、跨任务播放列表、进度条雪碧图预览、本地/在线字幕及兼容播放（Video.js、ffmpeg 转码）
+- 在线字幕：字幕面板分「本地 / 在线」，在设置页填入 OpenSubtitles API Key 后可按片名搜索；已下载字幕缓存在本地，重播不再联网
 - 可选 AI 功能（模型按需下载，全部在本机处理）：
   - **手势控制**（MediaPipe HandLandmarker）：播放页内用摄像头识别手势，张掌播放/暂停、食指挥动快进快退、握拳静音
   - **人物合集**（MediaPipe FaceLandmarker + SFace / ONNX Runtime Web）：后台分析已下载完成的视频，按人脸相似度自动归组人物，支持命名、合并、拆分与按人物筛选

@@ -61,7 +61,8 @@ async function findPageTarget(port, deadline) {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json/list`)
       const targets = await response.json()
-      const page = targets.find((target) => target.type === 'page' && target.webSocketDebuggerUrl)
+      // 开发态会另开一个 detached DevTools 页面；它也是 type=page，必须先排除，否则会连错目标
+      const page = targets.find((target) => target.type === 'page' && target.webSocketDebuggerUrl && !target.url.startsWith('devtools://'))
       if (page) return page
     } catch { /* 还没起来 */ }
     await sleep(500)

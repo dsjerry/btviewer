@@ -12,6 +12,11 @@ export function validateProxy(value: string): string {
   return PROXY_RE.test(proxy) ? '' : '格式无效，示例：http://127.0.0.1:7890'
 }
 
+// 在线字幕 API Key：非空即合法，仅限制长度（防止粘贴整段配置把设置文件撑大）
+export function validateSubtitleApiKey(value: string): string {
+  return value.trim().length > 64 ? '最多 64 个字符' : ''
+}
+
 export function validateTrackers(value: string): string {
   const list = value.split(/[\s,]+/).filter(Boolean)
   if (!list.length) return ''
@@ -21,7 +26,7 @@ export function validateTrackers(value: string): string {
 
 // 可编辑的文本/数字字段；下拉与复选框走即时提交，不在这里
 export type EditableField =
-  | 'trackers' | 'proxy' | 'speedLimit' | 'listenPort' | 'ytdlpPath' | 'ytdlpBrowser'
+  | 'trackers' | 'proxy' | 'speedLimit' | 'listenPort' | 'ytdlpPath' | 'ytdlpBrowser' | 'opensubtitlesApiKey'
   | 'maxConcurrentDownloads' | 'httpSplit' | 'seedRatio' | 'seedMinutes' | 'maxRetries'
 
 // 字段 → 校验器；返回空串表示可以提交
@@ -29,6 +34,7 @@ export function validateField(field: EditableField, value: string, state: { seed
   switch (field) {
     case 'trackers': return validateTrackers(value)
     case 'proxy': return validateProxy(value)
+    case 'opensubtitlesApiKey': return validateSubtitleApiKey(value)
     case 'speedLimit': return validateSizeLimit(value)
     case 'listenPort': return validateListenPort(value)
     case 'seedRatio': return state.seedMode === 'ratio' ? validateSeedRatio(Number(value)) : ''
@@ -47,6 +53,7 @@ export function fieldPatch(field: EditableField, raw: string, current: AppSettin
     case 'proxy': return patchIfChanged('proxy', value, current?.proxy || '')
     case 'ytdlpPath': return patchIfChanged('ytdlpPath', value, current?.ytdlpPath || '')
     case 'ytdlpBrowser': return patchIfChanged('ytdlpBrowser', value, current?.ytdlpBrowser || '')
+    case 'opensubtitlesApiKey': return patchIfChanged('opensubtitlesApiKey', value, current?.opensubtitlesApiKey || '')
     case 'listenPort': return patchIfChanged('listenPort', value, current?.listenPort || '')
     // 限速：主进程把 '0' 当作不限速，空串归一化为 '0'
     case 'speedLimit': return patchIfChanged('speedLimit', value || '0', current?.speedLimit || '0')

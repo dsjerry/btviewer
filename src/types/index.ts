@@ -316,6 +316,8 @@ export interface AppSettings {
   // 失败自动重试与最大次数
   autoRetry?: boolean
   maxRetries?: number
+  // 在线字幕（OpenSubtitles）API Key；留空则不启用在线字幕搜索
+  opensubtitlesApiKey?: string
 }
 
 // 单个媒体文件的观看进度，用于续播
@@ -335,6 +337,52 @@ export interface SpriteMeta {
   cellWidth: number
   cellHeight: number
   duration: number
+}
+
+// ── 在线字幕（OpenSubtitles） ────────────────────────────────
+export type SubtitleProviderId = 'opensubtitles'
+
+// 字幕候选：v1 只接 OpenSubtitles，provider 字段为后续换源/加源保留
+export interface SubtitleCandidate {
+  // provider 内的文件 id（OpenSubtitles 的 file_id），下载时回传
+  id: string
+  provider: SubtitleProviderId
+  // API 语言代码（zh-cn / zh-tw / en…）
+  language: string
+  // 发布名（release），用于展示与集数匹配
+  release: string
+  // srt / vtt / ass / ssa / unknown
+  format: string
+  downloads: number
+  // 本地缓存命中标记（仅搜索结果与缓存列表返回）
+  downloaded?: boolean
+}
+
+export interface SubtitleQuery {
+  // 清洗后的片名
+  title: string
+  // 'S01E02'；电影为空
+  episode?: string
+  // 按偏好顺序排列的语言代码
+  language: string[]
+}
+
+export interface SubtitleSearchResult {
+  // 实际使用的搜索词（用户可编辑）
+  query: string
+  // 未缓存的候选，已按语言/集数/下载量/格式排序
+  candidates: SubtitleCandidate[]
+  // 该文件已下载的字幕，按最近使用排序；命中缓存不联网
+  cached: SubtitleCandidate[]
+}
+
+export interface SubtitleDownloadResult {
+  candidate: SubtitleCandidate
+  // 主进程直接返回文本，渲染层转 VTT + blob URL 挂载
+  text: string
+  ext: 'srt' | 'vtt'
+  // OpenSubtitles 返回的剩余下载额度（可选）
+  remaining?: number
 }
 
 export interface IPCResult<T = undefined> {

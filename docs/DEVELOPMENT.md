@@ -57,6 +57,7 @@ FFMPEG_PATH=/absolute/path/to/ffmpeg npm run dev
 ## 目录结构
 
 - `electron/`：主进程、下载引擎、IPC、媒体流与持久化；`ai-models.ts` 管理可选模型，`people-store.ts` 管理人物数据与抽帧
+- `electron/subtitles/`：在线字幕 provider（v1 为 OpenSubtitles）、搜索词清洗/候选排序、缓存与下载编排；`electron/stream/sprite.ts` + `electron/stores/sprite-store.ts`：进度条雪碧图
 - `src/components/`：首页（影院化媒体库）、人物页（PeoplePage）、下载浮层（DownloadsPanel）、播放器和设置
 - `src/services/`：renderer 服务、播放列表与 IPC 类型；`gesture.ts` / `hand-tracker.ts` 为手势，`face-*.ts` / `people*.ts` 为人物合集
 - `tests/`：Vitest 单元测试

@@ -1,4 +1,4 @@
-import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
+import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, SubtitleCandidate, SubtitleDownloadResult, SubtitleSearchResult, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
 import type { StereoMode } from './stereo3d'
 import type { DetectedFaceDraft, FaceView, PersonSummary } from './people'
 
@@ -102,6 +102,10 @@ export interface ElectronAPI {
   smartCollectionRemove: (id: string) => Promise<IPCResult<SmartCollection[]>>
   getLocalMediaUrl: (localPath: string) => Promise<string>
   getLocalSubtitles: (videoPath: string) => Promise<IPCResult<TorrentFileInfo[]>>
+  // 在线字幕：搜索结果与缓存列表都不含原始网络错误，下载成功返回文本
+  subtitleSearch: (infoHash: string, filePath: string, query?: string) => Promise<IPCResult<SubtitleSearchResult>>
+  subtitleDownload: (infoHash: string, filePath: string, candidate: SubtitleCandidate) => Promise<IPCResult<SubtitleDownloadResult>>
+  subtitleCached: (infoHash: string, filePath: string) => Promise<IPCResult<SubtitleCandidate[]>>
   pickDownloadDir: () => Promise<IPCResult<string>>
   getSettings: () => Promise<IPCResult<AppSettings>>
   saveSettings: (patch: Partial<AppSettings>) => Promise<IPCResult<AppSettings>>
@@ -256,6 +260,9 @@ export const ipc: ElectronAPI = {
   smartCollectionRemove: (id) => getElectronAPI().smartCollectionRemove(id),
   getLocalMediaUrl: (localPath) => getElectronAPI().getLocalMediaUrl(localPath),
   getLocalSubtitles: (videoPath) => getElectronAPI().getLocalSubtitles(videoPath),
+  subtitleSearch: (infoHash, filePath, query) => getElectronAPI().subtitleSearch(infoHash, filePath, query),
+  subtitleDownload: (infoHash, filePath, candidate) => getElectronAPI().subtitleDownload(infoHash, filePath, candidate),
+  subtitleCached: (infoHash, filePath) => getElectronAPI().subtitleCached(infoHash, filePath),
   pickDownloadDir: () => getElectronAPI().pickDownloadDir(),
   getSettings: () => getElectronAPI().getSettings(),
   saveSettings: (patch) => getElectronAPI().saveSettings(patch),

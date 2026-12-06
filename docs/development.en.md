@@ -57,6 +57,7 @@ FFMPEG_PATH=/absolute/path/to/ffmpeg npm run dev
 ## Project layout
 
 - `electron/`: main process, download engine, IPC, media streaming and persistence; `ai-models.ts` manages optional models, `people-store.ts` manages people data and frame extraction
+- `electron/subtitles/`: online subtitle provider (OpenSubtitles in v1), search-query cleaning/ranking, cache and download orchestration; `electron/stream/sprite.ts` + `electron/stores/sprite-store.ts`: progress-bar sprite previews
 - `src/components/`: Home (cinema-style library), People page (PeoplePage), Downloads overlay (DownloadsPanel), Player and Settings
 - `src/services/`: renderer services, playlists and IPC types; `gesture.ts` / `hand-tracker.ts` for gestures, `face-*.ts` / `people*.ts` for people collections
 - `tests/`: Vitest unit tests

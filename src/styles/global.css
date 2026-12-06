@@ -99,6 +99,8 @@ html[data-theme='light'] .log-line.warn,html[data-theme='light'] .log-line.warn 
 *::-webkit-scrollbar-corner { background: var(--scrollbar-track); }
 .result-panel{width:min(100%,650px);margin:44px auto;padding:28px;background:var(--bg-card);border:1px solid var(--border-panel);box-shadow:15px 15px 0 var(--shadow-card)}.result-heading{display:flex;gap:14px;align-items:flex-start;margin:25px 0}.result-heading h2{margin:7px 0;color:var(--text);font-size:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.result-heading p{margin:0;color:var(--text-label);font-size:13px}.result-file-list{border-top:1px solid var(--border-soft);border-bottom:1px solid var(--border-soft);padding:5px 0}.result-file{display:flex;align-items:center;gap:10px;padding:10px 0;color:var(--text-result);font-size:13px}.result-file span:nth-child(3){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.result-file small,.more-files{color:var(--text-dim);font:11px 'DM Mono',monospace}.more-files{display:block;padding:4px 0 10px}.result-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:22px}.result-actions button{padding:12px 8px;border-radius:3px;font-size:12px}.save-action,.play-action,.download-action{border:1px solid var(--border-accent-soft)}.save-action{color:var(--accent-text);background:var(--bg-accent-soft)}.play-action{color:var(--text-on-accent);background:var(--accent)}.download-action{color:var(--text-secondary);background:var(--bg-row-hover);border-color:var(--border-btn)!important}.waiting-result{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:13px;min-height:170px;color:#aaaD9c;text-align:center}.waiting-result small{color:var(--text-dim);font-size:11px}.waiting-result-advice{max-width:420px;line-height:1.6}.content-area::-webkit-scrollbar, .player-stage::-webkit-scrollbar { width: 11px; }
 .content-area, .page-content { scrollbar-gutter: stable; }
+/* 播放页不需要滚动：去掉内容区的稳定滚动条留白，避免播放器右侧被一条 11px 的滚动条槽遮住 */
+.content-area:has(.player-page){overflow:hidden;scrollbar-gutter:auto}
 .result-file-list{max-height:300px;overflow-y:auto}
 .result-file-list::-webkit-scrollbar{width:8px}
 .result-file-list::-webkit-scrollbar-thumb{background:var(--scrollbar-thumb-mini);border-radius:4px}
@@ -638,6 +640,28 @@ html[data-theme='light'] .download-status.parsing span{background:#8a6d1f}
 .subtitle-setting>label{flex:none;width:34px;color:#8b8f80;font:10px 'DM Mono',monospace}
 .subtitle-setting input[type=range]{flex:1;min-width:0;accent-color:#d8f36a}
 .subtitle-setting>span{flex:none;width:42px;text-align:right;font:10px 'DM Mono',monospace;color:#9aa08c}
+
+/* 字幕面板：本地 / 在线分段；在线结果压成两行，长发布名省略号 */
+.subtitle-tabs{display:flex;gap:4px;padding:2px;border:1px solid rgba(220,232,192,.14);border-radius:8px;background:rgba(255,255,255,.03)}
+.subtitle-tab{flex:1;padding:6px 8px;border:0;border-radius:6px;background:transparent;color:#9aa08c;font-size:11px;cursor:pointer}
+.subtitle-tab:hover{color:#eaffad}
+.subtitle-tab.is-active{background:rgba(216,243,106,.12);color:#eaffad}
+.subtitle-online{display:grid;gap:8px;min-width:0}
+.subtitle-search-row{display:flex;gap:6px;min-width:0}
+.subtitle-search-row input{flex:1;min-width:0;padding:7px 9px;border:1px solid rgba(220,232,192,.18);border-radius:7px;background:rgba(0,0,0,.28);color:#eef2e2;font-size:12px;outline:none}
+.subtitle-search-row input:focus{border-color:rgba(216,243,106,.5)}
+.subtitle-online-group{display:grid;gap:4px;min-width:0}
+.subtitle-online-title{font:10px 'DM Mono',monospace;letter-spacing:.5px;text-transform:uppercase;color:#7f8474}
+.subtitle-online-row{display:grid;gap:4px;width:100%;min-width:0;padding:8px 10px;border:1px solid rgba(220,232,192,.14);border-radius:7px;background:rgba(255,255,255,.035);color:#cfd4c4;text-align:left;cursor:pointer}
+.subtitle-online-row:hover:not(:disabled){border-color:rgba(216,243,106,.45);color:#eaffad}
+.subtitle-online-row.is-cached{border-color:rgba(216,243,106,.35);background:rgba(216,243,106,.07)}
+.subtitle-online-row.is-unsupported{opacity:.72}
+.subtitle-online-row:disabled{opacity:.45;cursor:default}
+.subtitle-online-release{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.subtitle-online-meta{display:flex;flex-wrap:wrap;align-items:center;gap:5px;color:#8b8f80;font:9px 'DM Mono',monospace}
+.subtitle-online-format{padding:0 5px;border:1px solid rgba(216,243,106,.3);border-radius:4px;color:#cfe08a}
+.subtitle-online-badge{padding:0 6px;border-radius:999px;background:rgba(216,243,106,.14);color:#eaffad}
+.subtitle-online-error{margin:0;color:#ff9b8a;font-size:11px;line-height:1.5}
 .subtitle-delay{display:flex;align-items:center;gap:6px}
 .subtitle-delay button{padding:5px 8px;border:1px solid rgba(220,232,192,.16);border-radius:6px;background:rgba(255,255,255,.035);color:#cfd4c4;font-size:11px}
 .subtitle-delay button:hover{color:#eaffad;border-color:rgba(216,243,106,.45)}
@@ -793,6 +817,10 @@ html[data-theme='light'] .download-status.parsing span{background:#8a6d1f}
 .player-stage .video-js .vjs-menu li.vjs-selected .vjs-svg-icon{fill:var(--accent-text)}
 /* 3D 视角菜单：分组标题 + 右锚定加宽面板（按钮在控制条右端，向左展开避免溢出窗口） */
 .player-stage .video-js .vjs-btv-stereo .vjs-menu{left:auto;right:0;min-width:250px}
+/* 关闭 video.js 的 hover 自动开合：3D 菜单条目多，鼠标从按钮移向菜单时会先触发 mouseleave 而收起，
+   导致看起来「点不到」。这里只允许点击后由 vjs-lock-showing 打开，移开鼠标不再关闭。 */
+.player-stage .video-js .vjs-control-bar .vjs-btv-stereo .vjs-menu{display:none}
+.player-stage .video-js .vjs-control-bar .vjs-btv-stereo .vjs-menu.vjs-lock-showing{display:block}
 /* max-height 需要 !important：video-js.css 的 .vjs-layout-* 变体选择器特异性相同且注入更晚 */
 .player-stage .video-js .vjs-btv-stereo .vjs-menu-content{max-height:40em !important}
 .player-stage .video-js .vjs-btv-stereo .vjs-menu li{justify-content:flex-start;text-align:left;padding:0.25em 14px}

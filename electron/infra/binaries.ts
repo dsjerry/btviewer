@@ -20,6 +20,11 @@ export async function resolveFfmpeg(): Promise<{ ffmpeg: string; ffprobe: string
   return { ffmpeg, ffprobe: existsSync(ffprobe) ? ffprobe : null }
 }
 
+// 单独解析 ffprobe：调用方只需要探测画幅/时长时不必拿 ffmpeg 路径
+export async function resolveFfprobe(): Promise<string | null> {
+  return (await resolveFfmpeg())?.ffprobe ?? null
+}
+
 // 只读取子进程输出、不因退出码拒绝：ffmpeg -i 探测本就会以退出码 1 结束
 export function runCapture(binary: string, args: string[], encoding?: 'utf8'): Promise<{ stdout: string; stderr: string }>
 export function runCapture(binary: string, args: string[], encoding: 'buffer'): Promise<{ stdout: Buffer; stderr: string }>

@@ -10,7 +10,7 @@ import { POST_ACTION_LABELS } from '../../electron/infra/post-action'
 import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, ThemeMode } from '../types'
 import { startPeopleAnalysis, stopPeopleAnalysis } from '../services/people-runtime'
 
-interface SettingsState { capabilities?: { closeToTray: boolean; launchOnStartup: boolean }; downloadDir: string; trackers: string; maxConcurrentDownloads: number; speedLimit: string; httpSplit: number; ytdlpPath: string; ytdlpBrowser: string; proxy: string; logDir: string; closeToTray?: boolean; launchOnStartup?: boolean; notifyOnComplete?: boolean; registerMagnet?: boolean; clipboardWatch?: boolean; gestureEnabled: boolean; peopleEnabled: boolean; postAction: PostAction; listenPort: string; enableDht: boolean; enablePex: boolean; enableLpd: boolean; btEncryption: 'auto' | 'require'; seedMode: 'off' | 'ratio' | 'time'; seedRatio: number; seedMinutes: number; streamPriority: boolean; autoRetry: boolean; maxRetries: number }
+interface SettingsState { capabilities?: { closeToTray: boolean; launchOnStartup: boolean }; downloadDir: string; trackers: string; maxConcurrentDownloads: number; speedLimit: string; httpSplit: number; ytdlpPath: string; ytdlpBrowser: string; proxy: string; opensubtitlesApiKey: string; logDir: string; closeToTray?: boolean; launchOnStartup?: boolean; notifyOnComplete?: boolean; registerMagnet?: boolean; clipboardWatch?: boolean; gestureEnabled: boolean; peopleEnabled: boolean; postAction: PostAction; listenPort: string; enableDht: boolean; enablePex: boolean; enableLpd: boolean; btEncryption: 'auto' | 'require'; seedMode: 'off' | 'ratio' | 'time'; seedRatio: number; seedMinutes: number; streamPriority: boolean; autoRetry: boolean; maxRetries: number }
 
 // 主进程返回的设置 → 组件状态（缺省值集中在一处，避免加载/保存两条路径漂移）
 function toState(data: AppSettings, fallback: { logDir: string }): SettingsState {
@@ -24,6 +24,7 @@ function toState(data: AppSettings, fallback: { logDir: string }): SettingsState
     ytdlpPath: data.ytdlpPath || '',
     ytdlpBrowser: data.ytdlpBrowser || '',
     proxy: data.proxy || '',
+    opensubtitlesApiKey: data.opensubtitlesApiKey || '',
     logDir: data.logDir || fallback.logDir,
     closeToTray: data.closeToTray,
     launchOnStartup: data.launchOnStartup,
@@ -454,6 +455,15 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
             </div>
             {fieldError.proxy && <p className="field-error">{fieldError.proxy}</p>}
             {savedField === 'proxy' && <p className="field-ok">{t('settings.fieldSaved')}</p>}
+          </div>
+          <div className="settings-card">
+            <h3>{t('settings.subtitleApi')}</h3>
+            <p>{t('settings.subtitleApiHint')}</p>
+            <div className="settings-row">
+              <input type="text" className={fieldError.opensubtitlesApiKey ? 'has-error' : ''} value={fieldValue('opensubtitlesApiKey')} onChange={(event) => changeField('opensubtitlesApiKey', event.target.value)} onBlur={() => void commitField('opensubtitlesApiKey')} placeholder={t('settings.subtitleApiPlaceholder')} autoComplete="off" spellCheck={false} />
+            </div>
+            {fieldError.opensubtitlesApiKey && <p className="field-error">{fieldError.opensubtitlesApiKey}</p>}
+            {savedField === 'opensubtitlesApiKey' && <p className="field-ok">{t('settings.fieldSaved')}</p>}
           </div>
           <div className="settings-card">
             <h3>{t('settings.direct')}</h3>

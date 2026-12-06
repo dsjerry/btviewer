@@ -16,8 +16,10 @@ import { createMediaCollection, listMediaCollections, removeMediaCollection, ren
 import { collectLaunchInputs, collectMediaLaunchInputs } from './infra/launch-inputs'
 import { clearTaskHistory, listTaskHistory, recordTaskHistory, type TaskHistoryDraft } from './stores/task-history'
 import { listRatings, setRating } from './stores/ratings'
-import { spriteDir } from './stores/sprite-store'
+import { pruneSprites, spriteDir } from './stores/sprite-store'
 import { createSmartCollection, listSmartCollections, removeSmartCollection, renameSmartCollection } from './stores/smart-collections'
+import { cachedSubtitles, downloadSubtitle, searchSubtitles, subtitleErrorCode } from './subtitles/service'
+import { pruneSubtitles } from './subtitles/store'
 import type { SmartCollectionRules } from '../src/types'
 import { planPostAction } from './infra/post-action'
 import { createClipboardWatcher } from './infra/clipboard-watch'
@@ -1097,6 +1099,20 @@ function setupIPC() {
     return { success: true, data: torrentEngine.getLocalSubtitles(String(videoPath)) }
   })
 
+  // 在线字幕：搜索/下载/缓存列表。错误以稳定代码返回，渲染层负责翻译
+  ipcMain.handle('subtitle:search', async (_event, infoHash: string, filePath: string, query?: string) => {
+    try { return { success: true, data: await searchSubtitles(String(infoHash ?? ''), String(filePath ?? ''), typeof query === 'string' ? query : undefined) } }
+    catch (error) { return { success: false, error: subtitleErrorCode(error) } }
+  })
+  ipcMain.handle('subtitle:download', async (_event, infoHash: string, filePath: string, candidate: Parameters<typeof downloadSubtitle>[2]) => {
+    try { return { success: true, data: await downloadSubtitle(String(infoHash ?? ''), String(filePath ?? ''), candidate) } }
+    catch (error) { return { success: false, error: subtitleErrorCode(error) } }
+  })
+  ipcMain.handle('subtitle:cached', (_event, infoHash: string, filePath: string) => {
+    try { return { success: true, data: cachedSubtitles(String(infoHash ?? ''), String(filePath ?? '')) } }
+    catch (error) { return { success: false, error: subtitleErrorCode(error) } }
+  })
+
   ipcMain.handle('dialog:pick-download-dir', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { success: false, error: '窗口尚未准备好' }
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] })
@@ -1226,6 +1242,8 @@ app.whenReady().then(async () => {
   // Windows 通知需要与打包配置一致的 AppUserModelID
   app.setAppUserModelId('com.btviewer.app')
   logger.cleanup()
+  // 启动时按 LRU 清理雪碧图与在线字幕缓存，避免库变大后无限占盘
+  try { pruneSprites(); pruneSubtitles() } catch (error) { logger.warn('launch', `媒体缓存清理失败：${getErrorMessage(error)}`) }
   logger.info('launch', `启动参数：${process.argv.slice(1).join(' ')}`)
   const settings = loadSettings()
   applyNativeTheme(settings.theme)
