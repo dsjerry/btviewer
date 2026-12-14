@@ -44,7 +44,7 @@ describe('OpenSubtitles provider', () => {
     expect(calls[0].url).toContain('query=Inception')
     expect(calls[0].url).toContain('languages=zh-cn%2Cen')
     expect((calls[0].init?.headers as Record<string, string>)['Api-Key']).toBe('secret-key')
-    expect((calls[0].init?.headers as Record<string, string>)['User-Agent']).toBe('BTViewer v1.7.0')
+    expect((calls[0].init?.headers as Record<string, string>)['User-Agent']).toBe('BTViewer v1.8.0')
   })
 
   it('401 / 429 映射成稳定错误码', async () => {

@@ -8,7 +8,7 @@ import type { SubtitleCandidate, SubtitleQuery } from '../../src/types'
 import { SubtitleError, type SubtitleDownloadFile, type SubtitleProvider } from './types'
 
 const API_BASE = 'https://api.opensubtitles.com/api/v1'
-const USER_AGENT = 'BTViewer v1.7.0'
+const USER_AGENT = 'BTViewer v1.8.0'
 const REQUEST_TIMEOUT_MS = 15_000
 
 interface ApiFile {
