@@ -81,8 +81,12 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
   const [query, setQuery] = useState('')
   const [keyword, setKeyword] = useState('')
   const [copied, setCopied] = useState(false)
-  // 本地引用的 missing 状态要现查（移动硬盘可能已挂载/拔出）：挂载时刷一次
-  useEffect(() => { onRefreshLocal() }, [onRefreshLocal])
+  // 本地引用的 missing 状态要现查（移动硬盘可能已挂载/拔出）：挂载时刷一次。
+  // 回调用 ref 兜住：父组件若每次渲染传新函数，effect 不会被反复触发
+  // （曾因此造成「刷新 → setState → 重渲染 → 再刷新」的自持死循环，渲染进程常驻 100% CPU）。
+  const refreshLocalRef = useRef(onRefreshLocal)
+  refreshLocalRef.current = onRefreshLocal
+  useEffect(() => { void refreshLocalRef.current() }, [])
   // 移除确认：先弹窗，勾选「同时删除本地文件」才删盘（BT 任务传 destroy，本地引用传 deleteFile）
   const [pending, setPending] = useState<{ kind: 'task'; item: TorrentStatus } | { kind: 'local'; entry: LocalMediaEntry } | null>(null)
   const [collections, setCollections] = useState<MediaCollection[]>([])

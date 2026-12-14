@@ -10,12 +10,14 @@ import getThumbnail from '../services/thumbnail'
 export const VideoThumb: React.FC<{ infoHash: string; file?: TorrentFileInfo; className: string; fallback: string }> = ({ infoHash, file, className, fallback }) => {
   const [thumb, setThumb] = useState<string | null>(null)
   const path = file?.path
+  // 依赖只取 path：调用方常传新建的对象字面量（如 file={{ path }}），
+  // 拿 file 当依赖会让 effect 每轮渲染都重跑（缩略图 IPC 被刷爆）
   useEffect(() => {
-    if (!file) return
+    if (!path) return
     let active = true
-    void getThumbnail(infoHash, file.path).then((result) => { if (active) setThumb(result) })
+    void getThumbnail(infoHash, path).then((result) => { if (active) setThumb(result) })
     return () => { active = false }
-  }, [infoHash, path, file])
+  }, [infoHash, path])
   if (!thumb) return <span className={className}>{fallback}</span>
   return <img className={`${className} has-thumb`} src={thumb} alt="" />
 }
