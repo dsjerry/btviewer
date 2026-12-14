@@ -401,6 +401,7 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
               <input type="text" value={state.downloadDir} readOnly />
               <button className="small-button" onClick={() => void pickDir()}>{t('settings.change')}</button>
               <button className="small-button" onClick={() => void openDir()}>{t('settings.openDir')}</button>
+              <button className="small-button" onClick={() => void saveOption({ downloadDir: '' })}>{t('settings.resetDownloadDir')}</button>
             </div>
           </div>
           <div className="settings-card">

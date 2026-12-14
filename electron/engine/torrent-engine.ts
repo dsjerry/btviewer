@@ -7,6 +7,7 @@ import { createHash, randomBytes } from 'crypto'
 import { XMLParser } from 'fast-xml-parser'
 import { logger } from '../infra/logger'
 import { resolveFfmpeg, runCapture } from '../infra/binaries'
+import { defaultDownloadDir, rewriteTaskFilePaths } from '../infra/download-dir'
 import { writeJsonAtomic } from '../stores/storage'
 import { clearDetectCache, detectBinary, detectJsRuntime, isHlsUrl, jsRuntimeArg, parseProgressLine, probeVideoSite, spawnYtdlpDownload, videoFormat, type VideoProbe } from '../ytdlp/ytdlp-engine'
 import { PRIORITIZE_TAIL, ariaSize, prioritizePieceOption } from './stream-priority'
@@ -281,10 +282,15 @@ class TorrentEngine {
     seedMode?: 'off' | 'ratio' | 'time'; seedRatio?: number; seedMinutes?: number
     streamPriority?: boolean; autoRetry?: boolean; maxRetries?: number
   }) {
-    if (options.downloadDir) {
-      this.downloadDirOverride = options.downloadDir
-      mkdirSync(options.downloadDir, { recursive: true })
-      if (this.serverPort) void this.rpc('changeGlobalOption', [{ dir: options.downloadDir }]).catch((e) => logger.error('configure', 'dir failed: ' + getErrorMessage(e)))
+    if (options.downloadDir !== undefined) {
+      // 空串 = 恢复默认目录（系统「下载」目录下的 BTViewer）
+      const dir = options.downloadDir.trim()
+      const target = dir || defaultDownloadDir()
+      this.downloadDirOverride = dir
+      // 运行时目录跟着换：yt-dlp 视频任务走 this.dataDir，aria2 任务走全局 dir
+      this.dataDir = target
+      mkdirSync(target, { recursive: true })
+      if (this.serverPort) void this.rpc('changeGlobalOption', [{ dir: target }]).catch((e) => logger.error('configure', 'dir failed: ' + getErrorMessage(e)))
     }
     if (options.trackers !== undefined) this.trackerOverride = options.trackers
     if (options.maxConcurrentDownloads && options.maxConcurrentDownloads > 0) {
@@ -349,7 +355,8 @@ class TorrentEngine {
   }
 
 
-  effectiveDownloadDir() { return this.downloadDirOverride || this.dataDir || join(app.getPath('userData'), 'aria2-downloads') }
+  // 默认下载目录：~/Downloads/BTViewer（见 infra/download-dir.ts 的说明）
+  effectiveDownloadDir() { return this.downloadDirOverride || this.dataDir || defaultDownloadDir() }
 
   onTorrentComplete(listener: (infoHash: string, name: string) => void) { this.completeListener = listener }
 
@@ -365,6 +372,17 @@ class TorrentEngine {
 
   private persistTasks() {
     try { writeJsonAtomic(this.tasksFile(), { tasks: [...this.taskSources].map(([hash, task]) => ({ hash, ...task })) }, 2) } catch (error) { logger.error('tasks', `persist failed: ${getErrorMessage(error)}`) }
+  }
+
+  // 旧下载目录 → 新目录迁移后，同步修正持久化的文件路径（视频任务的 filePath），
+  // 否则恢复任务时 stat 旧路径必然失败，任务会被误判成「文件已丢失」
+  migratePersistedPaths(from: string, to: string) {
+    try {
+      const raw = JSON.parse(readFileSync(this.tasksFile(), 'utf8')) as { tasks?: Array<{ filePath?: string }> }
+      if (!rewriteTaskFilePaths(raw.tasks || [], from, to)) return false
+      writeJsonAtomic(this.tasksFile(), raw, 2)
+      return true
+    } catch { return false }
   }
 
   private restoreTasks() {
@@ -414,7 +432,7 @@ class TorrentEngine {
   }
 
   private async start(): Promise<number> {
-    this.dataDir = this.downloadDirOverride || join(app.getPath('userData'), 'aria2-downloads')
+    this.dataDir = this.downloadDirOverride || defaultDownloadDir()
     mkdirSync(this.dataDir, { recursive: true })
     this.cleanCompatDir()
     this.server = createServer((request, response) => this.handleStream(request, response))

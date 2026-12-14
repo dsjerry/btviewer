@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, Menu, shell, nativeTheme, Tray, No
 import { basename, join, resolve } from 'path'
 import { pathToFileURL } from 'url'
 import { spawn } from 'child_process'
-import { createWriteStream, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { torrentEngine } from './engine/torrent-engine'
 import { browseController } from './browse/browse-view'
@@ -29,6 +29,7 @@ import { downloadYtDlp, downloadFfmpeg, downloadDeno, updateYtDlp, seedBundledMe
 import { aiModelStatus, aiModelsDir, aiRuntimeDir, downloadModel, removeModel, resolveAiAsset } from './infra/ai-models'
 import { clearPeopleData, extractAnalysisFrame, mergePersonsInto, nextAnalysisJob, peopleFacesOf, peopleSummary, peopleVideoMap, removePersonsById, renamePersonById, splitPersonFaces, submitAnalysis } from './stores/people-store'
 import { logger, listLogFiles, readLogTail } from './infra/logger'
+import { defaultDownloadDir, legacyDownloadDir, moveDirContents, resolveDownloadDir } from './infra/download-dir'
 import { buildDiagnostics } from './infra/diagnostics'
 import { isNewerVersion, parseLatestRelease } from './infra/update-check'
 import type { AiModelId, AppSettings, BrowseBounds, GlobalStat, LocalMediaEntry, MediaCollectionItem, ProxyTarget, TorrentStatus } from '../src/types'
@@ -93,6 +94,29 @@ function platformCapabilities() {
     // 未签名或未放进 /Applications 的 mac 构建无法注册登录项（SMAppService 的限制）
     launchOnStartup: process.platform !== 'darwin' || bundled
   }
+}
+
+// 下载目录迁移：旧版本（≤1.7.0）默认目录在 userData（macOS 的 Application Support）里，
+// 那里常被「清缓存 / 卸载残留」工具当缓存扫掉，下载好的视频会凭空消失。
+// 这里把「旧默认」升级为新默认（系统下载目录下的 BTViewer），并把旧目录里的文件搬过去。
+function migrateDownloadDir(settings: AppSettings): AppSettings {
+  const target = defaultDownloadDir()
+  const legacy = legacyDownloadDir()
+  const plan = resolveDownloadDir(settings.downloadDir, target, legacy)
+  if (plan.needsMigration && existsSync(legacy)) {
+    try {
+      mkdirSync(plan.dir, { recursive: true })
+      const result = moveDirContents(legacy, plan.dir)
+      if (result.moved || result.skipped) logger.info('launch', `下载目录迁移：${legacy} → ${plan.dir}（搬走 ${result.moved}，跳过 ${result.skipped}，失败 ${result.failed}）`)
+      if (torrentEngine.migratePersistedPaths(legacy, plan.dir)) logger.info('launch', '已同步修正任务记录中的文件路径')
+    } catch (error) {
+      logger.warn('launch', `下载目录迁移失败：${getErrorMessage(error)}`)
+    }
+  }
+  if (!plan.changed) return settings
+  const next = { ...settings, downloadDir: plan.dir }
+  saveSettings(next)
+  return next
 }
 
 // 设置 → 引擎配置：映射集中在一处，避免「启动时」与「保存设置时」两个调用点漂移。
@@ -1277,13 +1301,15 @@ app.whenReady().then(async () => {
   try { pruneSprites(); pruneSubtitles() } catch (error) { logger.warn('launch', `媒体缓存清理失败：${getErrorMessage(error)}`) }
   logger.info('launch', `启动参数：${process.argv.slice(1).join(' ')}`)
   const settings = loadSettings()
-  applyNativeTheme(settings.theme)
+  // 下载目录迁移：旧默认在 userData 里，容易被「清缓存」工具扫掉 → 升级到 ~/Downloads/BTViewer
+  const settings2 = migrateDownloadDir(settings)
+  applyNativeTheme(settings2.theme)
   // 安装包内置的 ffmpeg/ffprobe（macOS）在这里落到 userData/bin：用户装完即可用，不需要任何命令行操作
   const seeded = seedBundledMedia()
   if (seeded.length) logger.info('launch', `已就绪内置媒体工具：${seeded.join(', ')}`)
-  applyMagnetRegistration(settings.registerMagnet === true)
-  applyClipboardWatch(settings.clipboardWatch === true)
-  torrentEngine.configure(engineConfig(settings))
+  applyMagnetRegistration(settings2.registerMagnet === true)
+  applyClipboardWatch(settings2.clipboardWatch === true)
+  torrentEngine.configure(engineConfig(settings2))
   setupCompleteNotifications()
   // 兼容播放进度：转封装/转码是长任务，进度实时推给渲染层
   torrentEngine.onCompatProgress((event) => {
