@@ -402,6 +402,38 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
       .filter((file) => file.name.toLowerCase().includes(query.toLowerCase()))
   }, [torrent, query, showAllFiles])
 
+  // ── 详情页文件操作（重新下载 / 打开文件 / 在访达中显示）────────
+  // 文件存在性检查走主进程批量 IPC（渲染层不碰 fs）；结果挂在任务键上，
+  // 切换任务时旧结果自动失效（避免错帧的旧提示），deps 不含进度字段故不随每秒刷新重查
+  const [detailCheck, setDetailCheck] = useState<{ hash: string | null; state: 'unknown' | 'exists' | 'missing' }>({ hash: null, state: 'unknown' })
+  const [detailErrorFor, setDetailErrorFor] = useState<{ hash: string | null; message: string }>({ hash: null, message: '' })
+  const [redownloadState, setRedownloadState] = useState<'idle' | 'busy'>('idle')
+  const detailHash = torrent?.infoHash ?? null
+  const detailDone = !!torrent?.done
+  const detailStatus = torrent?.status
+  const detailPathsKey = useMemo(() => (torrent?.files ?? []).map((file) => file.path).join('\n'), [torrent?.files])
+  const detailFileState = detailCheck.hash === detailHash ? detailCheck.state : 'unknown'
+  const detailError = detailErrorFor.hash === detailHash ? detailErrorFor.message : ''
+  const setDetailError = (message: string) => setDetailErrorFor({ hash: detailHash, message })
+  useEffect(() => {
+    let active = true
+    if (!detailHash) return
+    const paths = detailPathsKey ? detailPathsKey.split('\n') : []
+    if (!paths.length) {
+      // 0 个文件：已完成且不在解析元数据 → 文件丢了；解析中/尚未开始则继续等
+      setDetailCheck({ hash: detailHash, state: detailDone && detailStatus !== 'parsing' ? 'missing' : 'unknown' })
+      return
+    }
+    void ipc.pathsExist(paths).then((result) => {
+      if (!active) return
+      const flags = result.success && Array.isArray(result.data) ? result.data : []
+      const anyExists = flags.some((flag) => flag)
+      const state = detailDone && flags.length > 0 && !anyExists ? 'missing' : anyExists ? 'exists' : 'unknown'
+      setDetailCheck({ hash: detailHash, state })
+    }).catch(() => { if (active) setDetailCheck({ hash: detailHash, state: 'unknown' }) })
+    return () => { active = false }
+  }, [detailHash, detailDone, detailStatus, detailPathsKey])
+
   // 观看进度：按 infoHash 汇总，用于列表页展示「看到哪」；播放器返回会重新挂载本组件，进度随之刷新
   const [watchMap, setWatchMap] = useState<Record<string, WatchProgress | null>>({})
   const torrentsRef = useRef(torrents); torrentsRef.current = torrents
@@ -819,6 +851,35 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
 
   const removeKeep = () => { if (window.confirm(t('library.removeConfirm', { name: torrent.name }))) onRemove(torrent, false) }
   const removeWithFiles = () => { if (window.confirm(t('library.deleteConfirm', { name: torrent.name }))) onRemove(torrent, true) }
+  // 重新下载：文件丢失的任务按原来源重新入队；成功后任务回到下载中，状态推送刷新详情页
+  const redownload = async () => {
+    if (redownloadState === 'busy') return
+    setRedownloadState('busy')
+    setDetailError('')
+    try {
+      const result = await ipc.redownloadTorrent(torrent.infoHash)
+      if (!result.success) { setDetailError(result.error || t('library.redownloadFailed')); return }
+      if (result.data) onSelectTorrent(result.data)
+    } catch {
+      setDetailError(t('library.redownloadFailed'))
+    } finally {
+      setRedownloadState('idle')
+    }
+  }
+  // 打开文件 / 在访达中显示：取第一个可播放文件（视频优先，其次音频）
+  const detailFile = () => playableFile(torrent) || torrent.files[0]
+  const openDetailFile = async () => {
+    const file = detailFile()
+    if (!file) return
+    const result = await ipc.openPath(file.path).catch(() => null)
+    if (!result?.success) setDetailError(result?.error || t('library.openFailed'))
+  }
+  const revealDetailFile = async () => {
+    const file = detailFile()
+    if (!file) return
+    const result = await ipc.showItemInFolder(file.path).catch(() => null)
+    if (!result?.success) setDetailError(result?.error || t('library.revealFailed'))
+  }
   // 详情页来源：BT 展示磁力链接，直链/视频站点展示原始 URL（均支持复制，URL 可直接在浏览器打开）
   const isBt = taskType(torrent) === 'bt'
   const source = isBt ? torrent.magnetURI : torrent.sourceUrl || ''
@@ -850,9 +911,16 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
         {!isBt && !!source && <button className="small-button" onClick={() => void ipc.openExternal(source)}>{t('library.openInBrowser')}</button>}
       </div>
       <div className="task-actions-row">
+        {detailFileState === 'exists' && (
+          <>
+            <button className="small-button" onClick={() => void openDetailFile()}>{t('library.openFile')}</button>
+            <button className="small-button" onClick={() => void revealDetailFile()}>{t('library.revealFile')}</button>
+          </>
+        )}
         <button className="small-button" onClick={removeKeep}>{t('library.removeRecord')}</button>
         <button className="small-button danger" onClick={removeWithFiles}>{t('library.deleteTask')}</button>
       </div>
+      {detailError && <p className="field-error">{detailError}</p>}
       <div className="library-tools">
         <label className="search-box"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('library.searchFiles')} /></label>
         <span>{t('library.selectedFiles', { selected: files.filter((file) => file.selected !== false).length, total: files.length })}</span>
@@ -862,11 +930,19 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
           </button>
         )}
       </div>
-      {!torrent.files.length
-        ? <div className="empty-state"><span>◌</span><strong>{t('library.waitingFiles')}</strong><p>{t('library.waitingFilesHint')}</p></div>
-        : !files.length
-          ? <div className="empty-state"><strong>{t('library.noMatchingFiles')}</strong></div>
-          : <div className="file-table"><div className="file-table-head"><span>{t('library.colName')}</span><span>{t('downloads.progress')}</span><span>{t('downloads.taskType')}</span><span>{t('downloads.size')}</span><span /></div>{files.map((file) => <FileRow key={file.path} infoHash={torrent.infoHash} file={file} onPlayFile={onPlayFile} />)}</div>}
+      {detailFileState === 'missing'
+        // 文件已全部不在磁盘（0 文件，或所有 path 都不存在）：明确提示并给出「重新下载」入口
+        ? <div className="empty-state"><span>⚠</span><strong>{t('library.fileMissing')}</strong><p>{t('library.fileMissingHint')}</p>
+            <button className="small-button" disabled={redownloadState === 'busy'} onClick={() => void redownload()}>{redownloadState === 'busy' ? t('library.redownloading') : t('library.redownload')}</button>
+          </div>
+        : !torrent.files.length
+          // 已完成却一个文件都没有：文件被移走/删除了，继续显示「正在等待文件信息」会让用户一直等下去
+          ? torrent.done
+            ? <div className="empty-state"><span>⚠</span><strong>{t('library.fileMissing')}</strong><p>{t('library.fileMissingHint')}</p></div>
+            : <div className="empty-state"><span>◌</span><strong>{t('library.waitingFiles')}</strong><p>{t('library.waitingFilesHint')}</p></div>
+          : !files.length
+            ? <div className="empty-state"><strong>{t('library.noMatchingFiles')}</strong></div>
+            : <div className="file-table"><div className="file-table-head"><span>{t('library.colName')}</span><span>{t('downloads.progress')}</span><span>{t('downloads.taskType')}</span><span>{t('downloads.size')}</span><span /></div>{files.map((file) => <FileRow key={file.path} infoHash={torrent.infoHash} file={file} onPlayFile={onPlayFile} />)}</div>}
     </div>
   )
 }

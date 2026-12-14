@@ -59,6 +59,7 @@ const electronAPI: ElectronAPI = {
   pauseTorrent: (infoHash: string) => ipcRenderer.invoke('torrent:pause', infoHash),
   resumeTorrent: (infoHash: string) => ipcRenderer.invoke('torrent:resume', infoHash),
   retryTorrent: (infoHash: string) => ipcRenderer.invoke('torrent:retry', infoHash),
+  redownloadTorrent: (infoHash: string) => ipcRenderer.invoke('torrent:redownload', infoHash),
   setTaskSpeedLimit: (infoHash: string, limit: string) => ipcRenderer.invoke('torrent:set-speed-limit', infoHash, limit),
   moveTask: (infoHash: string, action: 'top' | 'up' | 'down') => ipcRenderer.invoke('torrent:move', infoHash, action),
   pauseAll: () => ipcRenderer.invoke('torrent:pause-all'),
@@ -125,6 +126,8 @@ const electronAPI: ElectronAPI = {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke('settings:set', patch),
   openPath: (path: string) => ipcRenderer.invoke('shell:open-path', path),
+  showItemInFolder: (path: string) => ipcRenderer.invoke('shell:show-item', path),
+  pathsExist: (paths: string[]) => ipcRenderer.invoke('fs:paths-exist', paths),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   // ── 内嵌浏览 + 媒体嗅探 ──
   browseNavigate: (input: string) => ipcRenderer.invoke('browse:navigate', input),

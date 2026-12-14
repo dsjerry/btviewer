@@ -110,6 +110,9 @@ export interface TorrentStatus {
   queuePosition?: number
   // 任务加入时间（毫秒）；用于媒体库「最近添加」排序，旧任务可能为空
   addedAt?: number
+  // 任务持久化的「已下满」标记（tasks.json 的 done）：文件列表为空时用来区分
+  // 「还没解析出文件」与「已完成但文件已不在磁盘」，后者要提示重新下载而不是一直等待
+  done?: boolean
 }
 
 // 下载任务清单导出条目（tasks.json 的可读投影，用于备份与跨设备迁移）

@@ -47,6 +47,7 @@ export interface ElectronAPI {
   pauseTorrent: (infoHash: string) => Promise<IPCResult>
   resumeTorrent: (infoHash: string) => Promise<IPCResult>
   retryTorrent: (infoHash: string) => Promise<IPCResult<TorrentStatus>>
+  redownloadTorrent: (infoHash: string) => Promise<IPCResult<TorrentStatus>>
   setTaskSpeedLimit: (infoHash: string, limit: string) => Promise<IPCResult>
   moveTask: (infoHash: string, action: 'top' | 'up' | 'down') => Promise<IPCResult>
   pauseAll: () => Promise<IPCResult<string[]>>
@@ -110,6 +111,10 @@ export interface ElectronAPI {
   getSettings: () => Promise<IPCResult<AppSettings>>
   saveSettings: (patch: Partial<AppSettings>) => Promise<IPCResult<AppSettings>>
   openPath: (path: string) => Promise<IPCResult>
+  // 在访达/资源管理器中显示文件（限下载与日志目录内）
+  showItemInFolder: (path: string) => Promise<IPCResult>
+  // 批量检查文件是否存在（限下载目录内）：详情页判断媒体文件是否被移走
+  pathsExist: (paths: string[]) => Promise<IPCResult<boolean[]>>
   openExternal: (url: string) => Promise<IPCResult>
   // ── 内嵌浏览 + 媒体嗅探 ──
   browseNavigate: (input: string) => Promise<IPCResult>
@@ -205,6 +210,7 @@ export const ipc: ElectronAPI = {
   pauseTorrent: (infoHash) => getElectronAPI().pauseTorrent(infoHash),
   resumeTorrent: (infoHash) => getElectronAPI().resumeTorrent(infoHash),
   retryTorrent: (infoHash) => getElectronAPI().retryTorrent(infoHash),
+  redownloadTorrent: (infoHash) => getElectronAPI().redownloadTorrent(infoHash),
   setTaskSpeedLimit: (infoHash, limit) => getElectronAPI().setTaskSpeedLimit(infoHash, limit),
   moveTask: (infoHash, action) => getElectronAPI().moveTask(infoHash, action),
   pauseAll: () => getElectronAPI().pauseAll(),
@@ -267,6 +273,8 @@ export const ipc: ElectronAPI = {
   getSettings: () => getElectronAPI().getSettings(),
   saveSettings: (patch) => getElectronAPI().saveSettings(patch),
   openPath: (path) => getElectronAPI().openPath(path),
+  showItemInFolder: (path) => getElectronAPI().showItemInFolder(path),
+  pathsExist: (paths) => getElectronAPI().pathsExist(paths),
   openExternal: (url) => getElectronAPI().openExternal(url),
   browseNavigate: (input) => getElectronAPI().browseNavigate(input),
   browseNewTab: (url) => getElectronAPI().browseNewTab(url),

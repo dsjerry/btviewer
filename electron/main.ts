@@ -507,6 +507,15 @@ function setupIPC() {
     }
   })
 
+  // 重新下载：面向「已完成但文件已丢失」的任务，按原来源重新入队（详情页「重新下载」按钮）
+  ipcMain.handle('torrent:redownload', async (_event, infoHash: string) => {
+    try {
+      return { success: true, data: await torrentEngine.redownload(String(infoHash ?? '')) }
+    } catch (error) {
+      return { success: false, error: getErrorMessage(error) }
+    }
+  })
+
   // 单任务限速：'0' 或空串表示取消限速
   ipcMain.handle('torrent:set-speed-limit', async (_event, infoHash: string, limit: string) => {
     try {
@@ -1153,6 +1162,28 @@ function setupIPC() {
     if (!allowed) return { success: false, error: '仅允许打开下载目录或日志目录内的路径' }
     const error = await shell.openPath(target)
     return error ? { success: false, error } : { success: true }
+  })
+
+  // 批量检查文件是否存在（详情页判断媒体文件是否被移走）：路径只允许下载目录内，
+  // 避免渲染层被注入后探测任意磁盘路径；目录外的路径一律按不存在处理
+  ipcMain.handle('fs:paths-exist', async (_event, paths: unknown) => {
+    const list = Array.isArray(paths) ? paths.filter((item): item is string => typeof item === 'string').slice(0, 500) : []
+    const root = resolve(torrentEngine.effectiveDownloadDir())
+    const data = list.map((item) => {
+      const target = resolve(item)
+      return (target === root || isUnderRoot(root, target)) && existsSync(target)
+    })
+    return { success: true, data }
+  })
+
+  // 在访达中显示：与 shell:open-path 同样的 allowedRoots 限制
+  ipcMain.handle('shell:show-item', async (_event, path: string) => {
+    const target = resolve(String(path || ''))
+    const allowedRoots = [torrentEngine.effectiveDownloadDir(), logger.logDir()].filter(Boolean).map((root) => resolve(root))
+    const allowed = allowedRoots.some((root) => target === root || isUnderRoot(root, target))
+    if (!allowed) return { success: false, error: '仅允许显示下载目录或日志目录内的路径' }
+    shell.showItemInFolder(target)
+    return { success: true }
   })
 
   ipcMain.handle('shell:open-external', async (_event, url: string) => {

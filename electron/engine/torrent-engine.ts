@@ -1080,6 +1080,65 @@ class TorrentEngine {
     return restored
   }
 
+  // 重新下载（详情页「重新下载」按钮）：面向「已完成但文件已不在磁盘」的任务，按原来源重新入队。
+  // 与 retryTorrent 的区别：不删除任务记录（保留 source/name/addedAt），只把 done 置回 false；
+  // 不碰磁盘上任何文件（丢失是外部发生的，这里只负责重新获取）
+  async redownload(infoHash: string): Promise<TorrentStatus> {
+    const hash = infoHash.toLowerCase()
+    const task = this.taskSources.get(hash) || this.taskSources.get(infoHash)
+    if (!task) throw new Error('任务来源已丢失，无法重新下载')
+    const { source, type } = task
+    const name = task.name
+    const addedAt = task.addedAt
+    const status = this.statuses.get(hash) || this.statuses.get(infoHash)
+    // 清掉 aria2 会话里的旧记录（与 retryTorrent 相同的 remove / removeDownloadResult 兜底）；
+    // taskSources 保留不动：重下要用里面的 source
+    for (const gid of new Set([...(status ? [status.gid] : []), ...(status?.followedBy || [])])) {
+      await this.rpc('remove', [gid]).catch(() => undefined)
+      await this.rpc('removeDownloadResult', [gid]).catch(() => undefined)
+      this.gidHashes.delete(gid)
+      this.metadataGids.delete(gid)
+    }
+    this.statuses.delete(hash)
+    this.statuses.delete(infoHash)
+    this.retryCounts.delete(hash)
+    task.done = false
+    this.persistTasks()
+    let restored: TorrentStatus
+    try {
+      if (type === 'video') {
+        // 复用现有视频探测路径重新入队；原任务的 client / noCookies 在探测未给出时沿用
+        const probe = await this.probeVideo(source)
+        if (!probe) throw new Error('视频解析失败：无法重新获取下载地址')
+        if (!probe.client && task.client) probe.client = task.client
+        if (probe.noCookies === undefined && task.noCookies !== undefined) probe.noCookies = task.noCookies
+        restored = await this.addVideo(source, probe, undefined, {})
+      } else if (type === 'http' || type === 'ftp') {
+        restored = await this.addDirect([source], undefined, { name })
+      } else {
+        restored = await this.addTask(source, undefined, { wait: false })
+      }
+    } catch (error) {
+      // 入队失败时补回占位状态：statuses 已清空，不补的话任务会从状态列表里消失，重启前不可见
+      this.applyStatus(hash, { gid: hash, status: 'paused', totalLength: '0', completedLength: '0', downloadSpeed: '0', uploadSpeed: '0', connections: '0', dir: this.dataDir, files: [] })
+      throw error
+    }
+    // addXxx 会重建任务条目：恢复原来的 name 与 addedAt（以及任务键变化时清掉旧条目）
+    if (restored.infoHash !== hash && restored.infoHash !== infoHash) {
+      this.taskSources.delete(hash)
+      this.taskSources.delete(infoHash)
+    }
+    const entry = this.taskSources.get(restored.infoHash) || this.taskSources.get(hash)
+    if (entry) {
+      if (name) entry.name = name
+      if (addedAt !== undefined) entry.addedAt = addedAt
+    }
+    if (name) { this.taskNames.set(restored.infoHash, name); restored.name = name }
+    if (addedAt !== undefined) restored.addedAt = addedAt
+    this.persistTasks()
+    return restored
+  }
+
   // ── 批量添加与清单导入导出（A6/A7）──────────────────────────────
   // 批量入队：直链/视频任务立即开始下载；BT 任务只登记（解析后不自动下载，等用户在媒体库里选文件）。
   // 不等待 metadata，避免一次性粘贴十几个链接时逐串等待。
@@ -1588,7 +1647,7 @@ class TorrentEngine {
     const magnetURI = type === 'bt' ? buildMagnetURI(hash, name, trackerList(this.trackerOverride).split(',')) : ''
     // 做种中（aria2 seeder=true 时状态仍是 active）：展示为「已完成」，否则会一直挂在「进行中」
     const state = mapAriaState({ status: status.status, seeder: status.seeder, isMetadata: this.metadataGids.has(status.gid) })
-    return { infoHash: hash, name, magnetURI, progress: computeProgress(downloaded, totalSize), downloadSpeed, uploadSpeed: toNumber(status.uploadSpeed), downloaded, totalSize, numPeers: toNumber(status.connections), timeRemaining: computeTimeRemaining(downloaded, totalSize, downloadSpeed), status: state, uploaded: toNumber(status.uploadLength), saveDir: status.dir || '', type, sourceUrl: type === 'bt' ? undefined : task?.source, error: state === 'error' ? status.errorMessage || '任务出错' : undefined, queuePosition: this.queuePositions.get(status.gid), addedAt: task?.addedAt, files }
+    return { infoHash: hash, name, magnetURI, progress: computeProgress(downloaded, totalSize), downloadSpeed, uploadSpeed: toNumber(status.uploadSpeed), downloaded, totalSize, numPeers: toNumber(status.connections), timeRemaining: computeTimeRemaining(downloaded, totalSize, downloadSpeed), status: state, uploaded: toNumber(status.uploadLength), saveDir: status.dir || '', type, sourceUrl: type === 'bt' ? undefined : task?.source, error: state === 'error' ? status.errorMessage || '任务出错' : undefined, queuePosition: this.queuePositions.get(status.gid), addedAt: task?.addedAt, done: task?.done, files }
   }
 
   private handleStream(request: IncomingMessage, response: ServerResponse) {
