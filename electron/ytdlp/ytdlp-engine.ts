@@ -211,7 +211,7 @@ function versionCheck(candidate: string, args: string[]): Promise<boolean> {
   })
 }
 
-export interface ProbeResult { probe: VideoProbe | null; botCheck: boolean; restricted: boolean; cookieFail: boolean; errorLine: string }
+export interface ProbeResult { probe: VideoProbe | null; botCheck: boolean; restricted: boolean; cookieFail: boolean; errorLine: string; stderrTail: string }
 
 // 探测 URL 是否为可解析的视频站点或 HLS 条目；botCheck 标记 YouTube 风控，restricted 标记格式受限，
 // cookieFail 标记浏览器 Cookies 读取失败，errorLine 透传站点错误（视频不可用等）供调用方分类
@@ -219,7 +219,7 @@ export async function probeVideoSite(binary: string, url: string, opts: YtdlpRun
   const { proxy, cookiesBrowser, client, jsRuntime, timeoutMs = 45000 } = opts
   return new Promise((resolve) => {
     let settled = false
-    const done = (patch: Partial<ProbeResult>) => { if (!settled) { settled = true; resolve({ probe: null, botCheck: false, restricted: false, cookieFail: false, errorLine: '', ...patch }) } }
+    const done = (patch: Partial<ProbeResult>) => { if (!settled) { settled = true; resolve({ probe: null, botCheck: false, restricted: false, cookieFail: false, errorLine: '', stderrTail: '', ...patch }) } }
     try {
       const args = ['--dump-single-json', '--no-playlist', '--no-warnings', '--skip-download']
       if (jsRuntime) args.push('--js-runtimes', jsRuntime)
@@ -240,7 +240,9 @@ export async function probeVideoSite(binary: string, url: string, opts: YtdlpRun
           done({
             botCheck: /sign in to confirm/i.test(stderr),
             cookieFail: /cookie|dpapi/i.test(stderr),
-            errorLine: stderr.trim().split('\n').filter((line) => line.startsWith('ERROR')).pop() || ''
+            errorLine: stderr.trim().split('\n').filter((line) => line.startsWith('ERROR')).pop() || '',
+            // 保留完整 stderr 尾部：调用方据此归类错误并写入应用日志（不直接展示给用户）
+            stderrTail: stderr.slice(-2000)
           })
           return
         }

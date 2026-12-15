@@ -228,6 +228,43 @@ export interface CompatStartResult {
   outputSize: number
 }
 
+// ── 媒体信息（媒体信息面板 / 播放器信息面板） ──────────────────
+export interface MediaInfoVideo {
+  codec: string
+  width: number
+  height: number
+  fps?: number
+  bitRate?: number
+  pixFmt?: string
+  profile?: string
+}
+export interface MediaInfoAudio {
+  index: number
+  codec: string
+  channels: number
+  channelLayout?: string
+  sampleRate?: number
+  bitRate?: number
+  language?: string
+  title?: string
+}
+export interface MediaInfo {
+  // 友好容器名（ffprobe format_name 的逗号列表映射而来）
+  container?: string
+  // 原始 format_name
+  formatName?: string
+  durationSeconds: number
+  // 总码率 bps
+  bitRate?: number
+  sizeBytes?: number
+  video?: MediaInfoVideo
+  audioTracks: MediaInfoAudio[]
+  subtitleCount?: number
+  title?: string
+  artist?: string
+  album?: string
+}
+
 // 批量添加结果（多链接粘贴 / 多文件拖放）
 export interface BatchAddSummary {
   added: number
@@ -410,5 +447,6 @@ export type IPCChannel =
   | 'ytdlp:check'
   | 'ytdlp:install'
   | 'ytdlp:update'
+  | 'media:info'
   | 'ffmpeg:install'
   | 'dialog:open-file'

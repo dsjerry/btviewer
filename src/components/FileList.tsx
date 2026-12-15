@@ -1,10 +1,11 @@
 import { sameTorrentFile } from '../services/torrent-diff'
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ipc } from '../services/ipc'
 import { formatSize, localEntryToFile, statusLabel, taskType, typeLabel, watchLabel, watchPercent } from '../services/task-meta'
 import { episodeLabel, parseEpisode, type EpisodeTag } from '../services/episode'
 import { t } from '../services/i18n'
 import { ConfirmDialog } from './ConfirmDialog'
+import { MediaInfoDialog } from './MediaInfoPanel'
 import { MediaCollectionDialog } from './MediaCollectionDialog'
 import { MediaContextMenu, type MediaMenuData } from './MediaContextMenu'
 import { LibraryRow, LibraryTile, playableFile, placeholderIcon, VideoThumb, WatchBadge } from './library-bits'
@@ -69,13 +70,23 @@ type CollectionDialogState =
   | { mode: 'smart-rename'; collection: SmartCollection }
 const MEDIA_DRAG_TYPE = 'application/x-btviewer-media-items'
 
-interface FileRowProps { infoHash: string; file: TorrentFileInfo; onPlayFile: (file: TorrentFileInfo) => void }
+// 行内「信息」图标：细线圆圈 + i，比字符 ⓘ 更整齐、与播放按钮同高
+const InfoIcon: React.FC = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+    <circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" strokeWidth="1.2" />
+    <circle cx="8" cy="4.9" r=".95" fill="currentColor" />
+    <path d="M8 7.2v4.1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)
+
+interface FileRowProps { infoHash: string; file: TorrentFileInfo; onPlayFile: (file: TorrentFileInfo) => void; onShowInfo: (file: TorrentFileInfo) => void }
 // 文件行 memo：状态每秒刷新会重建 files 数组，内容相同的行直接跳过重渲染
-const FileRow = memo<FileRowProps>(({ infoHash, file, onPlayFile }) => {
+const FileRow = memo<FileRowProps>(({ infoHash, file, onPlayFile, onShowInfo }) => {
   const percent = file.size ? Math.min(100, Math.round((file.completed / file.size) * 100)) : 0
   const unselected = file.selected === false
-  return <div className={`file-item ${unselected ? 'is-unselected' : ''}`}><div className="file-name">{unselected && <span className="file-unselected-tag">{t('library.notSelected')}</span>}{parseEpisode(file.name) && <span className="file-episode" title="识别到的季集">{episodeLabel(parseEpisode(file.name))}</span>}{file.type === 'video' ? <VideoThumb infoHash={infoHash} file={file} className="file-icon video" fallback="▶" /> : <span className={`file-icon ${file.type}`}>{icons[file.type]}</span>}<strong title={file.name}>{file.name}</strong></div><span className="file-progress"><span className="bar"><span style={{ width: `${percent}%` }} /></span><small>{percent}%</small></span><span className="file-type">{fileTypeLabel(file.type)}</span><span className="file-size">{formatSize(file.size)}</span>{file.type === 'video' || file.type === 'audio' ? <button className="play-button" onClick={() => onPlayFile(file)}>播放 <span>↗</span></button> : <span />}</div>
-}, (a, b) => a.infoHash === b.infoHash && a.onPlayFile === b.onPlayFile && sameTorrentFile(a.file, b.file) && a.file.selected === b.file.selected)
+  const playable = file.type === 'video' || file.type === 'audio'
+  return <div className={`file-item ${unselected ? 'is-unselected' : ''}`}><div className="file-name">{unselected && <span className="file-unselected-tag">{t('library.notSelected')}</span>}{parseEpisode(file.name) && <span className="file-episode" title="识别到的季集">{episodeLabel(parseEpisode(file.name))}</span>}{file.type === 'video' ? <VideoThumb infoHash={infoHash} file={file} className="file-icon video" fallback="▶" /> : <span className={`file-icon ${file.type}`}>{icons[file.type]}</span>}<strong title={file.name}>{file.name}</strong></div><span className="file-progress"><span className="bar"><span style={{ width: `${percent}%` }} /></span><small>{percent}%</small></span><span className="file-type">{fileTypeLabel(file.type)}</span><span className="file-size">{formatSize(file.size)}</span>{playable ? <span className="file-row-actions"><button className="play-button" onClick={() => onPlayFile(file)}>播放 <span>↗</span></button><button className="info-button" onClick={() => onShowInfo(file)} title={t('info.buttonTitle')} aria-label={t('info.buttonTitle')}><InfoIcon /></button></span> : <span />}</div>
+}, (a, b) => a.infoHash === b.infoHash && a.onPlayFile === b.onPlayFile && a.onShowInfo === b.onShowInfo && sameTorrentFile(a.file, b.file) && a.file.selected === b.file.selected)
 
 const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent, onPlayFile, onResumeTorrent, onRemove, onBack, localLibrary, onImportLocal, onPlayLocalFile, onRemoveLocal, onRefreshLocal, hideResumeStrip, hideHeading }) => {
   const [query, setQuery] = useState('')
@@ -87,6 +98,13 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
   const refreshLocalRef = useRef(onRefreshLocal)
   refreshLocalRef.current = onRefreshLocal
   useEffect(() => { void refreshLocalRef.current() }, [])
+  // 媒体信息弹窗：只在用户点击「信息」时请求（弹窗挂载才调 IPC），切换任务自动关闭避免串台
+  const [infoTarget, setInfoTarget] = useState<{ infoHash: string; file: TorrentFileInfo } | null>(null)
+  const infoHashRef = useRef(torrent?.infoHash ?? '')
+  infoHashRef.current = torrent?.infoHash ?? ''
+  const openInfo = useCallback((file: TorrentFileInfo) => { setInfoTarget({ infoHash: infoHashRef.current, file }) }, [])
+  const closeInfo = useCallback(() => setInfoTarget(null), [])
+  useEffect(() => { setInfoTarget(null) }, [torrent?.infoHash])
   // 移除确认：先弹窗，勾选「同时删除本地文件」才删盘（BT 任务传 destroy，本地引用传 deleteFile）
   const [pending, setPending] = useState<{ kind: 'task'; item: TorrentStatus } | { kind: 'local'; entry: LocalMediaEntry } | null>(null)
   const [collections, setCollections] = useState<MediaCollection[]>([])
@@ -417,6 +435,10 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
   const detailStatus = torrent?.status
   const detailPathsKey = useMemo(() => (torrent?.files ?? []).map((file) => file.path).join('\n'), [torrent?.files])
   const detailFileState = detailCheck.hash === detailHash ? detailCheck.state : 'unknown'
+  // 刚点重新下载、状态还没回到「已完成」时，旧的 missing 结论立即失效（避免按钮消失前闪回旧提示）
+  const detailMissing = detailDone && detailFileState === 'missing'
+  // 重下过渡态：done 已置回 false 且还没有文件列表，此时不该显示「正在等待文件信息」
+  const detailRedownloading = !detailDone && (redownloadState === 'busy' || detailStatus === 'connecting')
   const detailError = detailErrorFor.hash === detailHash ? detailErrorFor.message : ''
   const setDetailError = (message: string) => setDetailErrorFor({ hash: detailHash, message })
   useEffect(() => {
@@ -889,42 +911,56 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
   const source = isBt ? torrent.magnetURI : torrent.sourceUrl || ''
   // 详情页评分：星级挂在页头右侧（状态胶囊下方），点击即时生效，再点当前星级清除
   const detailStars = ratingOf({ type: 'task', id: torrent.infoHash })
+  // 详情页头图：文件在盘上时展示播放文件的缩略图（没有可播放文件时不占位）
+  const detailPoster = detailFileState === 'exists' ? playableFile(torrent) || null : null
   return (
     <div className="page-content">
-      <button className="back-link" onClick={onBack}>{t('library.back')}</button>
-      <div className="page-heading">
-        <div><span className="eyebrow">{t('library.eyebrow')} / {torrent.infoHash.slice(0, 8)}</span><h2 title={torrent.name}>{torrent.name}</h2><p>{t('library.fileCount', { count: torrent.files.length })} · {formatSize(torrent.totalSize)}</p></div>
-        <div className="detail-heading-side">
-          <span className={`status-pill ${torrent.status}`}>{statusLabel(torrent.status)} {percentOf(torrent)}%</span>
-          <div className="detail-rating" role="group" aria-label={t('library.ratingTitle')}>
-            {[1, 2, 3, 4, 5].map((star) => (
-              <button key={star} type="button" className={`detail-rating-star ${detailStars >= star ? 'is-active' : ''}`}
-                title={detailStars === star ? t('library.ratingClear') : `${star} ★`}
-                aria-label={`${star} ★`}
-                onClick={() => { void rateItem({ type: 'task', id: torrent.infoHash }, detailStars === star ? 0 : star) }}>★</button>
-            ))}
-            <span className="detail-rating-value">{detailStars > 0 ? t('library.ratingBadge', { stars: detailStars }) : ''}</span>
+      <button className="detail-action detail-back" onClick={onBack}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7" /></svg>{t('library.back')}</button>
+      <div className={`detail-hero ${detailPoster ? 'has-poster' : ''}`}>
+        {detailPoster && <div className="detail-poster"><VideoThumb infoHash={torrent.infoHash} file={detailPoster} className="detail-poster-thumb" fallback={placeholderIcon(torrent)} /></div>}
+        <div className="detail-hero-body">
+          <div className="page-heading">
+            <div><span className="eyebrow">{t('library.eyebrow')} / {torrent.infoHash.slice(0, 8)}</span><h2 title={torrent.name}>{torrent.name}</h2><p>{t('library.fileCount', { count: torrent.files.length })} · {formatSize(torrent.totalSize)}</p></div>
+            <div className="detail-heading-side">
+              <span className={`status-pill ${torrent.status}`}>{statusLabel(torrent.status)} {percentOf(torrent)}%</span>
+              <div className="detail-rating" role="group" aria-label={t('library.ratingTitle')}>
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button key={star} type="button" className={`detail-rating-star ${detailStars >= star ? 'is-active' : ''}`}
+                    title={detailStars === star ? t('library.ratingClear') : `${star} ★`}
+                    aria-label={`${star} ★`}
+                    onClick={() => { void rateItem({ type: 'task', id: torrent.infoHash }, detailStars === star ? 0 : star) }}>★</button>
+                ))}
+                <span className="detail-rating-value">{detailStars > 0 ? t('library.ratingBadge', { stars: detailStars }) : ''}</span>
+              </div>
+            </div>
           </div>
+          <div className="thin-progress"><span style={{ width: `${torrent.progress * 100}%` }} /></div>
         </div>
       </div>
-      <div className="thin-progress"><span style={{ width: `${torrent.progress * 100}%` }} /></div>
-      <div className="detail-path source-path">
-        <b>{isBt ? t('library.magnet') : t('library.source')}</b>
-        <span title={source}>{source || t('downloads.unknown')}</span>
-        {!!source && <button className="small-button" onClick={() => void copyText(source)}>{copied ? t('downloads.copied') : t('library.copyLink')}</button>}
-        {!isBt && !!source && <button className="small-button" onClick={() => void ipc.openExternal(source)}>{t('library.openInBrowser')}</button>}
+      <div className="detail-source">
+        <span className="detail-source-label">{isBt ? t('library.magnet') : t('library.source')}</span>
+        <span className="detail-source-value" title={source}>{source || t('downloads.unknown')}</span>
+        <div className="detail-source-actions">
+          {!!source && <button className="detail-action" onClick={() => void copyText(source)}>{copied ? t('downloads.copied') : t('library.copyLink')}</button>}
+          {!isBt && !!source && <button className="detail-action" onClick={() => void ipc.openExternal(source)}>{t('library.openInBrowser')}</button>}
+        </div>
       </div>
-      <div className="task-actions-row">
-        {detailFileState === 'exists' && (
-          <>
-            <button className="small-button" onClick={() => void openDetailFile()}>{t('library.openFile')}</button>
-            <button className="small-button" onClick={() => void revealDetailFile()}>{t('library.revealFile')}</button>
-          </>
-        )}
-        <button className="small-button" onClick={removeKeep}>{t('library.removeRecord')}</button>
-        <button className="small-button danger" onClick={removeWithFiles}>{t('library.deleteTask')}</button>
+      <div className="detail-actions">
+        <div className="detail-actions-group">
+          {playableFile(torrent) && <button className="detail-action" onClick={() => openInfo(playableFile(torrent)!)}>{t('info.action')}</button>}
+          {detailFileState === 'exists' && (
+            <>
+              <button className="detail-action" onClick={() => void openDetailFile()}>{t('library.openFile')}</button>
+              <button className="detail-action" onClick={() => void revealDetailFile()}>{t('library.revealFile')}</button>
+            </>
+          )}
+        </div>
+        <div className="detail-actions-group">
+          <button className="detail-action" onClick={removeKeep}>{t('library.removeRecord')}</button>
+          <button className="detail-action danger" onClick={removeWithFiles}>{t('library.deleteTask')}</button>
+        </div>
       </div>
-      {detailError && <p className="field-error">{detailError}</p>}
+      {(detailError || torrent.error) && <p className="field-error">{detailError || torrent.error}</p>}
       <div className="library-tools">
         <label className="search-box"><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('library.searchFiles')} /></label>
         <span>{t('library.selectedFiles', { selected: files.filter((file) => file.selected !== false).length, total: files.length })}</span>
@@ -934,7 +970,7 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
           </button>
         )}
       </div>
-      {detailFileState === 'missing'
+      {detailMissing
         // 文件已全部不在磁盘（0 文件，或所有 path 都不存在）：明确提示并给出「重新下载」入口
         ? <div className="empty-state"><span>⚠</span><strong>{t('library.fileMissing')}</strong><p>{t('library.fileMissingHint')}</p>
             <button className="small-button" disabled={redownloadState === 'busy'} onClick={() => void redownload()}>{redownloadState === 'busy' ? t('library.redownloading') : t('library.redownload')}</button>
@@ -943,10 +979,13 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
           // 已完成却一个文件都没有：文件被移走/删除了，继续显示「正在等待文件信息」会让用户一直等下去
           ? torrent.done
             ? <div className="empty-state"><span>⚠</span><strong>{t('library.fileMissing')}</strong><p>{t('library.fileMissingHint')}</p></div>
-            : <div className="empty-state"><span>◌</span><strong>{t('library.waitingFiles')}</strong><p>{t('library.waitingFilesHint')}</p></div>
+            : detailRedownloading
+              ? <div className="empty-state"><span>◌</span><strong>{t('library.redownloading')}</strong></div>
+              : <div className="empty-state"><span>◌</span><strong>{t('library.waitingFiles')}</strong><p>{t('library.waitingFilesHint')}</p></div>
           : !files.length
             ? <div className="empty-state"><strong>{t('library.noMatchingFiles')}</strong></div>
-            : <div className="file-table"><div className="file-table-head"><span>{t('library.colName')}</span><span>{t('downloads.progress')}</span><span>{t('downloads.taskType')}</span><span>{t('downloads.size')}</span><span /></div>{files.map((file) => <FileRow key={file.path} infoHash={torrent.infoHash} file={file} onPlayFile={onPlayFile} />)}</div>}
+            : <div className="file-table"><div className="file-table-head"><span>{t('library.colName')}</span><span>{t('downloads.progress')}</span><span>{t('downloads.taskType')}</span><span>{t('downloads.size')}</span><span /></div>{files.map((file) => <FileRow key={file.path} infoHash={torrent.infoHash} file={file} onPlayFile={onPlayFile} onShowInfo={openInfo} />)}</div>}
+      {infoTarget && infoTarget.infoHash === torrent.infoHash && <MediaInfoDialog key={`${infoTarget.infoHash}:${infoTarget.file.path}`} infoHash={infoTarget.infoHash} file={infoTarget.file} onClose={closeInfo} />}
     </div>
   )
 }

@@ -10,6 +10,8 @@ import { pickAutoSubtitle, rankSubtitles, subtitleLanguage, type SubtitleCandida
 import { formatMark, parseMarksStore, skipDecision, updateMarksStore } from '../services/player-extras'
 import { spriteCell } from '../services/sprite-preview'
 import { cleanSubtitleQuery } from '../services/subtitle-query'
+import { MediaInfoDetails } from './MediaInfoPanel'
+import { formatDuration, formatResolution, MEDIA_INFO_UNKNOWN } from '../services/media-info'
 import { SUBTITLE_ERROR } from '../services/subtitle-errors'
 import { stereoCropRect, stereoEqual, stereoFromName, stereoDisplay, STEREO_OFF, type StereoLayout, type StereoMode, type StereoOutput, type StereoProjection } from '../services/stereo3d'
 import { StereoGLRenderer, type StereoCamera } from '../services/stereo-gl'
@@ -18,7 +20,7 @@ import { seriesKey } from '../services/episode'
 import { byteOffsetFor } from '../../electron/engine/stream-priority'
 import type { GestureAction } from '../services/gesture'
 import { setPeopleAnalysisPaused } from '../services/people-runtime'
-import type { CompatAudioTrack, PlaylistEntry, SkipMarks, SpriteMeta, SubtitleCandidate as OnlineSubtitleCandidate, TorrentFileInfo } from '../types'
+import type { CompatAudioTrack, MediaInfo, PlaylistEntry, SkipMarks, SpriteMeta, SubtitleCandidate as OnlineSubtitleCandidate, TorrentFileInfo } from '../types'
 
 type VjsPlayer = ReturnType<typeof videojs>
 // video.js 的 d.ts 不完整：漏掉了 .track（运行时存在）以及 TextTrack 的 mode/label，这里补齐类型
@@ -135,6 +137,18 @@ function formatDownloadCount(count: number): string {
 }
 
 type StreamState = 'ready' | 'waiting' | 'failed'
+
+interface LivePlaybackInfo {
+  width: number
+  height: number
+  currentTime: number
+  duration: number
+  bufferedSeconds: number
+  bufferedPercent: number
+  droppedFrames?: number
+  totalFrames?: number
+}
+const EMPTY_LIVE_INFO: LivePlaybackInfo = { width: 0, height: 0, currentTime: 0, duration: 0, bufferedSeconds: 0, bufferedPercent: 0 }
 
 // 探测流服务是否已有数据：文件尚未下载到磁盘时返回 404
 async function probeStream(url: string, signal: AbortSignal): Promise<StreamState> {
@@ -1248,6 +1262,63 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     return () => { cancelled = true; controller?.stop(); setGestureActive(false) }
   }, [])
 
+  // 媒体信息面板（信息按钮）：静态元信息按需请求 + 实时播放状态（打开期间每秒采样，关闭即清定时器）
+  const [infoOpen, setInfoOpen] = useState(false)
+  const [mediaInfoState, setMediaInfoState] = useState<{ status: 'idle' | 'loading' | 'ready' | 'error'; info: MediaInfo | null; error: string }>({ status: 'idle', info: null, error: '' })
+  const [infoReload, setInfoReload] = useState(0)
+  const [liveInfo, setLiveInfo] = useState<LivePlaybackInfo>(EMPTY_LIVE_INFO)
+  // 纯音频（文件类型或探测结果无视频流）不显示分辨率/帧数等视频项
+  const infoIsAudioOnly = file.type === 'audio' || (mediaInfoState.info ? !mediaInfoState.info.video : false)
+  // 头部三个浮层互斥：同时只保留一个，避免定位重叠
+  const toggleInfo = () => setInfoOpen((value) => { const next = !value; if (next) { setSubtitleOpen(false); setExtrasOpen(false) } return next })
+  const toggleSubtitle = () => setSubtitleOpen((value) => { const next = !value; if (next) { setExtrasOpen(false); setInfoOpen(false) } return next })
+  const toggleExtras = () => setExtrasOpen((value) => { const next = !value; if (next) { setSubtitleOpen(false); setInfoOpen(false) } return next })
+
+  useEffect(() => {
+    if (!infoOpen) { setMediaInfoState({ status: 'idle', info: null, error: '' }); return }
+    if (file.remote) { setMediaInfoState({ status: 'ready', info: null, error: '' }); return }
+    let active = true
+    setMediaInfoState({ status: 'loading', info: null, error: '' })
+    void ipc.mediaInfo(infoHash, file.localPath || file.path).then((result) => {
+      if (!active) return
+      if (result.success && result.data) setMediaInfoState({ status: 'ready', info: result.data, error: '' })
+      else setMediaInfoState({ status: 'error', info: null, error: result.error || t('player.infoError') })
+    }).catch(() => {
+      if (active) setMediaInfoState({ status: 'error', info: null, error: t('player.infoError') })
+    })
+    return () => { active = false }
+  }, [infoOpen, infoHash, file.path, file.localPath, file.remote, infoReload])
+
+  useEffect(() => {
+    if (!infoOpen) return
+    setLiveInfo(EMPTY_LIVE_INFO)
+    const sample = () => {
+      const video = videoElement()
+      if (!video) return
+      const duration = Number.isFinite(video.duration) ? video.duration : 0
+      let bufferedSeconds = 0
+      for (let i = 0; i < video.buffered.length; i++) {
+        const start = video.buffered.start(i)
+        const end = video.buffered.end(i)
+        if (Number.isFinite(start) && Number.isFinite(end) && end > start) bufferedSeconds += end - start
+      }
+      const quality = typeof video.getVideoPlaybackQuality === 'function' ? video.getVideoPlaybackQuality() : null
+      setLiveInfo({
+        width: video.videoWidth || 0,
+        height: video.videoHeight || 0,
+        currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+        duration,
+        bufferedSeconds,
+        bufferedPercent: duration > 0 ? Math.min(100, Math.round((bufferedSeconds / duration) * 100)) : 0,
+        droppedFrames: quality ? quality.droppedVideoFrames : undefined,
+        totalFrames: quality ? quality.totalVideoFrames : undefined
+      })
+    }
+    sample()
+    const timer = window.setInterval(sample, 1000)
+    return () => { window.clearInterval(timer) }
+  }, [infoOpen, file.path, playerReady])
+
   // 多音轨（B6）：Chromium 不暴露 audioTracks，切轨只能走兼容转码——这里检测并在转码时指定保留哪条
   const [audioTracks, setAudioTracks] = useState<CompatAudioTrack[]>([])
   const [audioIndex, setAudioIndex] = useState(0)
@@ -1291,7 +1362,7 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     )
   }
 
-  return <div className="player-page"><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-help"><span className="gesture-badge" tabIndex={0}>● {t('player.gestureBadge')}</span><span className="gesture-help-tooltip" role="tooltip"><strong>{t('player.gestureHelpTitle')}</strong><ul><li>{t('player.gestureHelpPalm')}</li><li>{t('player.gestureHelpPoint')}</li><li>{t('player.gestureHelpFist')}</li></ul><small>{t('player.gestureBadgeTitle')}</small></span></span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={() => setSubtitleOpen((value) => !value)} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={() => setExtrasOpen((value) => !value)} title={t('player.extrasTitle')}>{t('player.extras')}</button>{!file.remote && <button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>}{extrasOpen && <div className="subtitle-panel extras-panel">
+  return <div className="player-page"><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-help"><span className="gesture-badge" tabIndex={0}>● {t('player.gestureBadge')}</span><span className="gesture-help-tooltip" role="tooltip"><strong>{t('player.gestureHelpTitle')}</strong><ul><li>{t('player.gestureHelpPalm')}</li><li>{t('player.gestureHelpPoint')}</li><li>{t('player.gestureHelpFist')}</li></ul><small>{t('player.gestureBadgeTitle')}</small></span></span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={toggleSubtitle} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={toggleExtras} title={t('player.extrasTitle')}>{t('player.extras')}</button><button className={`playlist-button subtitle-trigger ${infoOpen ? 'is-on' : ''}`} onClick={toggleInfo} title={t('player.infoTitle')}>{t('player.info')}</button>{!file.remote && <button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>}{extrasOpen && <div className="subtitle-panel extras-panel">
   <div className="subtitle-panel-head"><span>{t('player.settings')}</span><button className="subtitle-close" onClick={() => setExtrasOpen(false)} aria-label={t('player.closeSettings')}>×</button></div>
   <div className="extras-section">
     <div className="extras-title">{t('player.marks')}<span className="extras-note">{t('player.marksNote')}</span></div>
@@ -1345,6 +1416,34 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       <span><kbd>I</kbd>标记片头结束<kbd>O</kbd>标记片尾开始</span>
     </div>
   </div>
+</div>}{infoOpen && <div className="subtitle-panel info-panel">
+  <div className="subtitle-panel-head">
+    <span>{t('player.infoTitle')}</span>
+    <button className="subtitle-close" onClick={() => setInfoOpen(false)} aria-label={t('info.close')}>×</button>
+  </div>
+  <div className="extras-section">
+    <div className="extras-title">{t('player.infoLive')}</div>
+    {!infoIsAudioOnly && <div className="media-info-row"><span className="media-info-label">{t('player.infoResolution')}</span><span className="media-info-value">{formatResolution(liveInfo.width, liveInfo.height) || MEDIA_INFO_UNKNOWN}</span></div>}
+    <div className="media-info-row"><span className="media-info-label">{t('player.infoPlaybackTime')}</span><span className="media-info-value">{formatDuration(liveInfo.currentTime)} / {liveInfo.duration > 0 ? formatDuration(liveInfo.duration) : MEDIA_INFO_UNKNOWN}</span></div>
+    <div className="media-info-row"><span className="media-info-label">{t('player.infoBuffered')}</span><span className="media-info-value">{liveInfo.bufferedSeconds.toFixed(1)} s · {liveInfo.bufferedPercent}%</span></div>
+    {!infoIsAudioOnly && liveInfo.totalFrames !== undefined && <div className="media-info-row"><span className="media-info-label">{t('player.infoFrames')}</span><span className="media-info-value">{liveInfo.droppedFrames ?? 0} / {liveInfo.totalFrames}</span></div>}
+  </div>
+  <div className="extras-section">
+    <div className="extras-title">{t('player.infoStatic')}</div>
+    {file.remote
+      ? <p className="subtitle-empty">{t('player.infoRemote')}</p>
+      : mediaInfoState.status === 'loading'
+        ? <p className="subtitle-empty">{t('player.infoLoading')}</p>
+        : mediaInfoState.status === 'error'
+          ? <div className="info-panel-error"><span>{mediaInfoState.error || t('player.infoError')}</span><button type="button" className="small-button" onClick={() => setInfoReload((value) => value + 1)}>{t('player.infoRetry')}</button></div>
+          : mediaInfoState.status === 'ready' && mediaInfoState.info
+            ? <MediaInfoDetails info={mediaInfoState.info} fileName={file.name} fileSize={file.size} />
+            : null}
+  </div>
+  {audioTracks.length > 0 && !mediaInfoState.info?.audioTracks.length && <div className="extras-section">
+    <div className="extras-title">{t('player.infoAudioTracks')}</div>
+    {audioTracks.map((track, index) => <div key={`${track.index}-${index}`} className="media-info-track-title">{trackLabel(track, index)}</div>)}
+  </div>}
 </div>}{subtitleOpen && <div className="subtitle-panel">
   <div className="subtitle-panel-head">
     <span>{t('player.subtitle')}</span>

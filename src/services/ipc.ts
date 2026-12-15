@@ -1,4 +1,4 @@
-import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, SubtitleCandidate, SubtitleDownloadResult, SubtitleSearchResult, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
+import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaInfo, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, SubtitleCandidate, SubtitleDownloadResult, SubtitleSearchResult, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
 import type { StereoMode } from './stereo3d'
 import type { DetectedFaceDraft, FaceView, PersonSummary } from './people'
 
@@ -59,6 +59,7 @@ export interface ElectronAPI {
   restartEngine: () => Promise<IPCResult>
   addTasksBatch: (inputs: string[]) => Promise<IPCResult<BatchAddSummary>>
   compatPlan: (infoHash: string, filePath: string, audioIndex?: number) => Promise<IPCResult<CompatPlanResult>>
+  mediaInfo: (infoHash: string, filePath: string) => Promise<IPCResult<MediaInfo>>
   compatStart: (infoHash: string, filePath: string, audioIndex?: number) => Promise<IPCResult<CompatStartResult>>
   compatUrl: (id: string) => Promise<IPCResult<string>>
   compatCancel: (id: string) => Promise<IPCResult>
@@ -222,6 +223,7 @@ export const ipc: ElectronAPI = {
   restartEngine: () => getElectronAPI().restartEngine(),
   addTasksBatch: (inputs) => getElectronAPI().addTasksBatch(inputs),
   compatPlan: (infoHash, filePath, audioIndex) => getElectronAPI().compatPlan(infoHash, filePath, audioIndex),
+  mediaInfo: (infoHash, filePath) => getElectronAPI().mediaInfo(infoHash, filePath),
   compatStart: (infoHash, filePath, audioIndex) => getElectronAPI().compatStart(infoHash, filePath, audioIndex),
   compatUrl: (id) => getElectronAPI().compatUrl(id),
   compatCancel: (id) => getElectronAPI().compatCancel(id),

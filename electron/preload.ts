@@ -71,6 +71,7 @@ const electronAPI: ElectronAPI = {
   restartEngine: () => ipcRenderer.invoke('engine:restart'),
   addTasksBatch: (inputs: string[]) => ipcRenderer.invoke('torrent:add-batch', inputs),
   compatPlan: (infoHash: string, filePath: string, audioIndex?: number) => ipcRenderer.invoke('media:compat-plan', infoHash, filePath, audioIndex),
+  mediaInfo: (infoHash: string, filePath: string) => ipcRenderer.invoke('media:info', infoHash, filePath),
   compatStart: (infoHash: string, filePath: string, audioIndex?: number) => ipcRenderer.invoke('media:compat-start', infoHash, filePath, audioIndex),
   compatUrl: (id: string) => ipcRenderer.invoke('media:compat-url', id),
   compatCancel: (id: string) => ipcRenderer.invoke('media:compat-cancel', id),

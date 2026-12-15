@@ -10,14 +10,17 @@ import { resolveFfmpeg, runCapture } from '../infra/binaries'
 import { defaultDownloadDir, rewriteTaskFilePaths } from '../infra/download-dir'
 import { writeJsonAtomic } from '../stores/storage'
 import { clearDetectCache, detectBinary, detectJsRuntime, isHlsUrl, jsRuntimeArg, parseProgressLine, probeVideoSite, spawnYtdlpDownload, videoFormat, type VideoProbe } from '../ytdlp/ytdlp-engine'
+import { classifyYtdlpFailure, describeYtdlpFailure, describeYtdlpSpawnFailure, ytdlpFailureMessageFor } from '../ytdlp/ytdlp-errors'
 import { PRIORITIZE_TAIL, ariaSize, prioritizePieceOption } from './stream-priority'
 import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, planCompatPlayback, probeCommand, type CompatMode, type MediaStreams } from '../stream/media-transcode'
 import { parseStereoFromProbe, probeStereoFromContainer } from '../stream/stereo-detect'
+import { mediaInfoFromFfmpegText, parseMediaInfoJson } from '../stream/media-info'
 import type { StereoMode } from '../../src/services/stereo3d'
 import { parseByteRange } from '../stream/http-range'
 import { encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsManifest } from '../stream/hls-manifest'
 import { buildBtTrackers, splitTrackers } from './tracker-merge'
 import { decideMetadataPhase } from './metadata-wait'
+import { redownloadFailureStatus, redownloadTransitionStatus } from './redownload'
 import { countPieces, isRangeDownloaded, pieceLengthFromBitfield } from './piece-availability'
 import { companionSubtitleIndexes, mergeSelectFileIndexes } from './file-selection'
 import { filterMetadataPlaceholders, resolveTaskName, displayNameFromMagnet } from './torrent-display'
@@ -26,7 +29,7 @@ import { computeProgress, computeTimeRemaining, isFinished as isFinishedBytes, m
 import { extractEmbeddedCover } from '../stream/cover-art'
 import { ensureSprite } from '../stream/sprite-service'
 import type { ChildProcess } from 'child_process'
-import type { CompatProgressEvent, GlobalStat, ProxyTarget, SpriteMeta, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
+import type { CompatProgressEvent, GlobalStat, MediaInfo, ProxyTarget, SpriteMeta, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
 import { LOCAL_MEDIA_HASH } from '../../src/types'
 
 // 渲染层用 fetch 探测数据就绪（跨源），需要放行这些预检头；真正的内容访问仍由 token 把关
@@ -61,6 +64,8 @@ const DEFAULT_TRACKERS = [
 type RpcResponse<T> = { result?: T; error?: { code: number; message: string } }
 type AriaFile = { index: string; path: string; length: string; completedLength: string; selected: string }
 type AriaStatus = { gid: string; status: string; bitfield?: string; totalLength: string; completedLength: string; downloadSpeed: string; uploadSpeed: string; uploadLength?: string; connections: string; dir: string; errorMessage?: string; errorCode?: string; seeder?: string; bittorrent?: { infoHash?: string; info?: { name?: string }; announceList?: string[][] }; info?: string; followedBy?: string[]; belongsTo?: string; files?: AriaFile[] }
+type TaskSource = { source: string; done: boolean; type: TaskProtocol; name?: string; client?: string; noCookies?: boolean; filePath?: string; addedAt?: number }
+type RedownloadSnapshot = { task: TaskSource; status: AriaStatus; name?: string }
 type AriaPeer = { peerId: string; ip: string; port: string; bitfield: string; amChoking: string; peerChoking: string; downloadSpeed: string; uploadSpeed: string; seeder: string }
 
 // 带 cookies 时使用的 YouTube 客户端：web_embedded 可给到 4K（vp9/av01），对部分视频不可用时
@@ -242,7 +247,9 @@ class TorrentEngine {
   // yt-dlp 的 cookies 来源浏览器（用户登录 YouTube 的浏览器；空则不带 cookies）
   private cookiesBrowser = ''
   // 任务持久化：key -> 任务来源。BT 用 infoHash，直链/视频任务用 sha1(source)；type 缺省 bt
-  private taskSources = new Map<string, { source: string; done: boolean; type: TaskProtocol; name?: string; client?: string; noCookies?: boolean; filePath?: string; addedAt?: number }>()
+  private taskSources = new Map<string, TaskSource>()
+  // 重新下载的失败回滚快照：重下失败时恢复 done / filePath / 原文件列表（见 redownload / failVideoDownload）
+  private redownloadRollbacks = new Map<string, RedownloadSnapshot>()
   // 直链/视频任务的展示名（URL 文件名、视频标题）；BT 任务名来自 metadata
   private taskNames = new Map<string, string>()
   // yt-dlp 下载进程：任务 key -> 进程
@@ -521,7 +528,7 @@ class TorrentEngine {
   }
 
   // 统一任务入口：按输入类型分流到 BT / 直链 / Metalink / HLS / 视频站点
-  async addTask(input: string, onStatus?: (status: TorrentStatus) => void, opts: { wait?: boolean; dir?: string } = {}): Promise<TorrentStatus> {
+  async addTask(input: string, onStatus?: (status: TorrentStatus) => void, opts: { wait?: boolean; dir?: string; replace?: boolean } = {}): Promise<TorrentStatus> {
     const kind = classifyInput(input)
     if (kind === 'magnet' || kind === 'torrent') return this.addTorrent(input, onStatus, opts)
     if (kind === 'metalink') return this.addMetalinkFile(input, onStatus, opts)
@@ -575,7 +582,6 @@ class TorrentEngine {
     const base = { proxy: this.proxy || undefined, jsRuntime }
     // 已知视频站点域名：probe 失败时不回退直链（只会下载到 HTML 页面）
     const isVideoSite = /(?:youtube\.com|youtu\.be|bilibili\.com|b23\.tv)/i.test(url)
-    const clean = (line: string) => line.replace(/^ERROR:\s*/, '').replace(/^\[[a-z]+\]\s*\S+:\s*/, '')
     const attempts: Array<{ cookiesBrowser?: string; client?: string; delay: number }> = [
       // 带 cookies 用 web_embedded,web_safari：可拿 4K，web_embedded 不可用时自动回退 web_safari(1080p)
       ...(cookies ? [{ cookiesBrowser: cookies, client: DEFAULT_COOKIE_CLIENT, delay: 0 }] : []),
@@ -590,6 +596,7 @@ class TorrentEngine {
       { cookiesBrowser: undefined, client: 'android', delay: 10000 }
     ]
     let lastError = ''
+    let lastStderr = ''
     let sawBotCheck = false
     let sawCookieFail = false
     for (let i = 0; i < attempts.length; i++) {
@@ -604,13 +611,19 @@ class TorrentEngine {
       }
       sawBotCheck = sawBotCheck || result.botCheck
       lastError = result.errorLine || lastError
+      if (result.stderrTail.trim()) lastStderr = result.stderrTail
     }
     if (sawCookieFail) logger.warn('ytdlp', 'cookies unavailable (browser locked?), proceeding without cookies')
     if (sawBotCheck) throw new Error('YouTube 要求登录验证：请在设置页选择已登录 YouTube 的浏览器（Cookies）后重试')
-    if (lastError && /video unavailable|private video|removed|not available|terminated|copyright/i.test(lastError)) {
-      throw new Error(clean(lastError) || '视频不可用')
+    // 原始 stderr 只进日志，界面给归类后的友好文案；已知视频站点不再回退直链（只会下到 HTML）
+    const detail = lastStderr || lastError
+    if (isVideoSite || (detail && classifyYtdlpFailure(detail) === 'unavailable')) {
+      logger.error('ytdlp', `probe failed for ${url}: ${(detail || '(no stderr)').slice(-1000)}`)
+      const message = !detail && sawCookieFail
+        ? ytdlpFailureMessageFor('cookies', 'probe')
+        : describeYtdlpFailure({ stderrTail: detail, verbose: !app.isPackaged, context: 'probe' })
+      throw new Error(message)
     }
-    if (isVideoSite) throw new Error('视频解析失败：' + (clean(lastError) || '站点返回异常，请稍后重试'))
     return null
   }
 
@@ -621,6 +634,7 @@ class TorrentEngine {
     const cookies = this.cookiesBrowser || undefined
     const attempts = cookies ? [cookies, undefined] : [undefined]
     let lastError = ''
+    let lastStderr = ''
     for (const cookiesBrowser of attempts) {
       const result = await probeVideoSite(binary, url, { proxy: this.proxy || undefined, jsRuntime, cookiesBrowser })
       if (result.probe && !result.restricted) {
@@ -628,17 +642,22 @@ class TorrentEngine {
         return result.probe
       }
       lastError = result.errorLine.replace(/^ERROR:\s*/, '')
+      if (result.stderrTail.trim()) lastStderr = result.stderrTail
     }
-    throw new Error(`m3u8 解析失败：${lastError || '未发现可下载的视频流'}`)
+    const detail = lastStderr || lastError
+    if (!detail) throw new Error('未发现可下载的视频流')
+    logger.error('ytdlp', `hls probe failed for ${url}: ${detail.slice(-1000)}`)
+    throw new Error(describeYtdlpFailure({ stderrTail: detail, verbose: !app.isPackaged, context: 'probe' }))
   }
 
   // 直链下载（HTTP/HTTPS/FTP）：uris 为同一资源的多个镜像，aria2 会自动切换
-  private async addDirect(uris: string[], onStatus?: (status: TorrentStatus) => void, opts: { dir?: string; name?: string } = {}) {
+  private async addDirect(uris: string[], onStatus?: (status: TorrentStatus) => void, opts: { dir?: string; name?: string; replace?: boolean } = {}) {
     await this.startServer()
     const url = uris[0]
     const key = stableKey(url)
     const existing = this.statuses.get(key)
-    if (existing) {
+    // replace=true 用于「重新下载」：原任务状态保留在 statuses 里（避免从列表消失），但必须重新入队
+    if (existing && !opts.replace) {
       if (onStatus) this.callbacks.set(key, onStatus)
       return this.toTorrentStatus(key, existing)
     }
@@ -658,7 +677,7 @@ class TorrentEngine {
   }
 
   // Metalink：本地解析 XML，每个 <file> 展开为一个直链任务（多 <url> 作为镜像交给 aria2 切换）
-  private async addMetalinkFile(input: string, onStatus?: (status: TorrentStatus) => void, opts: { dir?: string } = {}) {
+  private async addMetalinkFile(input: string, onStatus?: (status: TorrentStatus) => void, opts: { dir?: string; replace?: boolean } = {}) {
     let xml: string
     try { xml = readFileSync(input.trim(), 'utf8') } catch { throw new Error('无法读取 metalink 文件') }
     const entries = parseMetalink(xml)
@@ -674,11 +693,11 @@ class TorrentEngine {
   }
 
   // 视频站点任务：yt-dlp 解析标题与大小，下载进程的 stdout 映射为任务进度
-  private async addVideo(url: string, probe: VideoProbe, onStatus?: (status: TorrentStatus) => void, opts: { dir?: string } = {}) {
+  private async addVideo(url: string, probe: VideoProbe, onStatus?: (status: TorrentStatus) => void, opts: { dir?: string; replace?: boolean } = {}) {
     await this.startServer()
     const key = stableKey(url)
     const existing = this.statuses.get(key)
-    if (existing) {
+    if (existing && !opts.replace) {
       if (onStatus) this.callbacks.set(key, onStatus)
       return this.toTorrentStatus(key, existing)
     }
@@ -700,7 +719,7 @@ class TorrentEngine {
       const status = this.statuses.get(key)
       if (!status) return
       // applyStatus 以内容比较去重：必须传新对象，原地 mutate 会被判定为无变化而不推送
-      if (!binary) { this.applyStatus(key, { ...status, status: 'error', errorMessage: '未找到 yt-dlp，可在设置中自动安装或配置路径' }); return }
+      if (!binary) { this.failVideoDownload(key, status, '未找到 yt-dlp，可在设置中自动安装或配置路径'); return }
       // ffmpeg 检测含应用内安装目录（userData/bin）；无 ffmpeg 时只能选预合并的单文件格式
       const ffmpegBinary = await this.resolveFfmpeg()
       const format = videoFormat(!!ffmpegBinary)
@@ -728,7 +747,7 @@ class TorrentEngine {
             const completed = Math.round(total * maxPercent / 100)
             // 文件级进度同步更新：列表页按 files[].completed/size 渲染，不更新会一直显示 0%
             const files = current.files?.length ? [{ ...current.files[0], length: String(total), completedLength: String(completed) }] : current.files
-            this.applyStatus(key, { ...current, status: 'active', totalLength: String(total), completedLength: String(completed), files, ...(progress.speed ? { downloadSpeed: String(Math.round(progress.speed)) } : {}) })
+            this.applyStatus(key, { ...current, status: 'active', totalLength: String(total), completedLength: String(completed), files, errorMessage: undefined, ...(progress.speed ? { downloadSpeed: String(Math.round(progress.speed)) } : {}) })
           } else if (/^\[download\]\s+Destination:/i.test(line)) {
             // 新的流（视频→音频）开始：进度重置；恢复的任务此时补齐文件占位
             maxPercent = 0
@@ -753,6 +772,7 @@ class TorrentEngine {
           const current = this.statuses.get(key)
           if (!current) return
           if (code === 0) {
+            this.redownloadRollbacks.delete(key)
             // 成功后以磁盘上的真实文件为准：DASH 分流下载时进度里的 totalLength 只是单条流的大小，
             // 合并后的成品大小需重新 stat；同时补齐文件级 length/completedLength，列表页才会显示 100%
             const filePath = current.files?.[0]?.path
@@ -767,6 +787,8 @@ class TorrentEngine {
           if (current.status === 'paused') return
           const tailAll = tail || ''
           const tailLine = tailAll.trim().split('\n').pop() || ''
+          // 原始 stderr 一律写入应用日志：界面只展示归类后的友好文案，排查靠日志
+          logger.warn('ytdlp', `${key.slice(0, 8)} exit ${code}: ${tailAll.trim().slice(-800) || '(no stderr)'}`)
           const step = (patch: { useCookies?: boolean; client?: string; retries?: number }) => this.startVideoDownload(key, url, dir, { ...attempt, ...patch })
           // 降级序列与 probe 一致：cookies 失效/读取失败 → 去 cookies → android 客户端 → 间隔重试
           if (/cookie|dpapi/i.test(tailAll) && useCookies) {
@@ -810,29 +832,30 @@ class TorrentEngine {
               setTimeout(() => step({ retries: retries + 1 }), 15000)
               return
             }
-            if (isBotCheck) this.applyStatus(key, { ...current, status: 'error', errorMessage: 'YouTube 要求登录验证：请在设置页选择已登录 YouTube 的浏览器（Cookies）后重试' })
+            if (isBotCheck) this.failVideoDownload(key, current, 'YouTube 要求登录验证：请在设置页选择已登录 YouTube 的浏览器（Cookies）后重试')
             else {
               void (async () => {
                 const hasFfmpeg = !!(await this.resolveFfmpeg())
                 const hasJsRuntime = !!(await detectJsRuntime(join(app.getPath('userData'), 'bin')))
                 const current = this.statuses.get(key)
                 if (!current) return
-                this.applyStatus(key, { ...current, status: 'error', errorMessage: !hasJsRuntime
+                this.failVideoDownload(key, current, !hasJsRuntime
                   ? '视频格式受限：缺少 JS 运行时（deno/node），无法解 YouTube 签名挑战，请在设置页一键安装 deno'
                   : hasFfmpeg
                     ? '视频格式暂时受限：多次重试后仍无可下载格式，请稍后点“恢复”重试'
-                    : '视频格式受限：该资源没有音视频合一的格式，需要安装 ffmpeg 合并分离流（设置页可一键安装）' })
+                    : '视频格式受限：该资源没有音视频合一的格式，需要安装 ffmpeg 合并分离流（设置页可一键安装）')
               })()
             }
             return
           }
-          this.applyStatus(key, { ...current, status: 'error', errorMessage: tailLine ? `yt-dlp 退出码 ${code}：${tailLine}` : `yt-dlp 退出码 ${code}` })
+          this.failVideoDownload(key, current, describeYtdlpFailure({ code, stderrTail: tailAll, verbose: !app.isPackaged, context: 'download' }))
         },
         onError: (error) => {
           this.videoProcs.delete(key)
           const current = this.statuses.get(key)
           if (!current) return
-          this.applyStatus(key, { ...current, status: 'error', errorMessage: getErrorMessage(error) })
+          logger.error('ytdlp', `spawn failed for ${key.slice(0, 8)}: ${getErrorMessage(error)}`)
+          this.failVideoDownload(key, current, describeYtdlpSpawnFailure(!app.isPackaged, getErrorMessage(error)))
         }
       }, { proxy: this.proxy || undefined, ffmpegLocation, cookiesBrowser, client, jsRuntime })
       this.videoProcs.set(key, child)
@@ -851,7 +874,7 @@ class TorrentEngine {
     const status = this.statuses.get(key)
     if (!task || !status) throw new Error('下载任务不存在')
     if (status.status === 'complete') return
-    this.applyStatus(key, { ...status, status: 'active' })
+    this.applyStatus(key, { ...status, status: 'active', errorMessage: undefined })
     this.startVideoDownload(key, task.source, status.dir || this.dataDir)
   }
 
@@ -875,6 +898,7 @@ class TorrentEngine {
     this.callbacks.delete(key)
     this.taskSources.delete(key)
     this.taskNames.delete(key)
+    this.redownloadRollbacks.delete(key)
     this.persistTasks()
     if (destroy && status) {
       await this.removeTaskFiles(status)
@@ -883,7 +907,7 @@ class TorrentEngine {
     }
   }
 
-  async addTorrent(torrentId: string, onStatus?: (status: TorrentStatus) => void, opts: { wait?: boolean; dir?: string } = {}) {
+  async addTorrent(torrentId: string, onStatus?: (status: TorrentStatus) => void, opts: { wait?: boolean; dir?: string; replace?: boolean } = {}) {
     await this.startServer()
     const id = torrentId.trim()
     const isTorrentFile = id.toLowerCase().endsWith('.torrent')
@@ -892,7 +916,8 @@ class TorrentEngine {
     const hash = isTorrentFile ? torrentInfoHash(id) : infoHashFromMagnet(id)
     // 磁力里的 dn= 是拿不到 metadata 时唯一可读的名称
     const metadataName = isTorrentFile ? '' : displayNameFromMagnet(id)
-    if (hash && this.statuses.has(hash)) {
+    // replace=true 用于「重新下载」：原任务状态保留在 statuses 里（避免从列表消失），但必须重新入队
+    if (hash && this.statuses.has(hash) && !opts.replace) {
       if (onStatus) this.callbacks.set(hash, onStatus)
       const existing = this.statuses.get(hash)!
       if (!existing.files?.length) await this.waitForMetadata(hash)
@@ -1099,54 +1124,79 @@ class TorrentEngine {
   }
 
   // 重新下载（详情页「重新下载」按钮）：面向「已完成但文件已不在磁盘」的任务，按原来源重新入队。
-  // 与 retryTorrent 的区别：不删除任务记录（保留 source/name/addedAt），只把 done 置回 false；
-  // 不碰磁盘上任何文件（丢失是外部发生的，这里只负责重新获取）
+  // 与 retryTorrent 的区别：不删除任务记录（保留 source/name/addedAt），不碰磁盘上任何文件。
+  // 关键约束：全程不把任务从 statuses 里删掉。旧实现先 delete 再 await probeVideo（视频降级序列长达 80s+），
+  // 期间渲染层轮询 getAllStatuses 拿不到这个任务 → 详情页卸载 → 用户看到「自动跳回首页」。
   async redownload(infoHash: string): Promise<TorrentStatus> {
     const hash = infoHash.toLowerCase()
-    const task = this.taskSources.get(hash) || this.taskSources.get(infoHash)
+    const key = this.taskSources.has(hash) ? hash : this.taskSources.has(infoHash) ? infoHash : ''
+    const task = key ? this.taskSources.get(key) : undefined
     if (!task) throw new Error('任务来源已丢失，无法重新下载')
     const { source, type } = task
     const name = task.name
     const addedAt = task.addedAt
-    const status = this.statuses.get(hash) || this.statuses.get(infoHash)
-    // 清掉 aria2 会话里的旧记录（与 retryTorrent 相同的 remove / removeDownloadResult 兜底）；
-    // taskSources 保留不动：重下要用里面的 source
-    for (const gid of new Set([...(status ? [status.gid] : []), ...(status?.followedBy || [])])) {
+    const prev = this.statuses.get(key) || this.statuses.get(hash)
+    // 失败回滚快照：重下前的任务字段 + 状态（含原 files）。连续点击重下时沿用最早那份快照，
+    // 避免把过渡态当成原始状态存下来、失败后回滚成空文件列表
+    const snapshot: RedownloadSnapshot = this.redownloadRollbacks.get(key) || {
+      task: { ...task },
+      status: prev
+        ? { ...prev, files: prev.files ? prev.files.map((file) => ({ ...file })) : undefined }
+        : { gid: key, status: 'paused', totalLength: '0', completedLength: '0', downloadSpeed: '0', uploadSpeed: '0', connections: '0', dir: this.dataDir || this.effectiveDownloadDir(), files: [] },
+      name: this.taskNames.get(key)
+    }
+    // 视频重下不走 probeVideo（慢且可能因 cookies/风控失败）：只确认 yt-dlp 可用，
+    // 缺失时同步报错（任务状态原样不动，错误经 IPC 返回给详情页 detailError）
+    if (type === 'video' && !await this.resolveYtdlp()) throw new Error('未找到 yt-dlp，可在设置中自动安装或配置路径')
+    await this.startServer()
+    // 清掉引擎会话里的旧记录（与 retryTorrent 相同的 remove / removeDownloadResult 兜底）；
+    // taskSources 保留不动：重下要用里面的 source / client / noCookies
+    for (const gid of new Set([...(prev ? [prev.gid] : []), ...(prev?.followedBy || [])])) {
       await this.rpc('remove', [gid]).catch(() => undefined)
       await this.rpc('removeDownloadResult', [gid]).catch(() => undefined)
       this.gidHashes.delete(gid)
       this.metadataGids.delete(gid)
     }
-    this.statuses.delete(hash)
-    this.statuses.delete(infoHash)
-    this.retryCounts.delete(hash)
-    task.done = false
-    this.persistTasks()
+    const dir = this.dataDir || this.effectiveDownloadDir()
+    this.retryCounts.delete(key)
     let restored: TorrentStatus
-    try {
-      if (type === 'video') {
-        // 复用现有视频探测路径重新入队；原任务的 client / noCookies 在探测未给出时沿用
-        const probe = await this.probeVideo(source)
-        if (!probe) throw new Error('视频解析失败：无法重新获取下载地址')
-        if (!probe.client && task.client) probe.client = task.client
-        if (probe.noCookies === undefined && task.noCookies !== undefined) probe.noCookies = task.noCookies
-        restored = await this.addVideo(source, probe, undefined, {})
-      } else if (type === 'http' || type === 'ftp') {
-        restored = await this.addDirect([source], undefined, { name })
-      } else {
-        restored = await this.addTask(source, undefined, { wait: false })
+    if (type === 'video') {
+      // 视频任务：原任务已存 name/client/noCookies，直接重置成过渡态并起 yt-dlp（参考 addVideo），
+      // stdout 的 Destination / after_move:filepath 行会补齐 files（startVideoDownload 已处理 files 为空）
+      const child = this.videoProcs.get(key)
+      if (child) { child.kill(); this.videoProcs.delete(key) }
+      // 记录快照：yt-dlp 异步失败（退出非零/启动失败）时回滚成「已完成 + 原文件列表」
+      this.redownloadRollbacks.set(key, snapshot)
+      task.done = false
+      this.persistTasks()
+      this.applyStatus(key, redownloadTransitionStatus(key, dir))
+      this.startVideoDownload(key, source, dir)
+      restored = this.toTorrentStatus(key, this.statuses.get(key)!)
+    } else {
+      // 原地重置成过渡态：key 不变，重下期间任务仍在状态列表里
+      task.done = false
+      this.persistTasks()
+      this.applyStatus(key, redownloadTransitionStatus(key, dir))
+      try {
+        // 带上 replace：addDirect/addTorrent 见到同 key 的过渡态会早退，必须显式要求重新入队
+        if (type === 'http' || type === 'ftp') {
+          restored = await this.addDirect([source], undefined, { name, replace: true })
+        } else {
+          // BT：沿用 addTask 重新入队（磁力的 pause-metadata 逻辑保持原样）
+          restored = await this.addTask(source, undefined, { wait: false, replace: true })
+        }
+      } catch (error) {
+        // 入队失败：按快照恢复任务字段与状态（done=true + 原 files），任务留在列表与详情页里
+        this.restoreRedownloadSnapshot(key, snapshot)
+        throw error
       }
-    } catch (error) {
-      // 入队失败时补回占位状态：statuses 已清空，不补的话任务会从状态列表里消失，重启前不可见
-      this.applyStatus(hash, { gid: hash, status: 'paused', totalLength: '0', completedLength: '0', downloadSpeed: '0', uploadSpeed: '0', connections: '0', dir: this.dataDir, files: [] })
-      throw error
     }
     // addXxx 会重建任务条目：恢复原来的 name 与 addedAt（以及任务键变化时清掉旧条目）
-    if (restored.infoHash !== hash && restored.infoHash !== infoHash) {
+    if (restored.infoHash !== key && restored.infoHash !== hash) {
+      this.taskSources.delete(key)
       this.taskSources.delete(hash)
-      this.taskSources.delete(infoHash)
     }
-    const entry = this.taskSources.get(restored.infoHash) || this.taskSources.get(hash)
+    const entry = this.taskSources.get(restored.infoHash) || this.taskSources.get(key)
     if (entry) {
       if (name) entry.name = name
       if (addedAt !== undefined) entry.addedAt = addedAt
@@ -1155,6 +1205,29 @@ class TorrentEngine {
     if (addedAt !== undefined) restored.addedAt = addedAt
     this.persistTasks()
     return restored
+  }
+
+  // 恢复重下前的任务快照：任务字段（done/filePath/name/…）+ 状态（含原 files）+ 展示名。
+  // 不走 applyStatus：避免状态边沿触发完成通知或 error 自动重试（把任务删掉重新探测会让它再次从列表消失）
+  private restoreRedownloadSnapshot(key: string, snapshot: RedownloadSnapshot, errorMessage?: string): void {
+    const task = this.taskSources.get(key)
+    if (task) Object.assign(task, snapshot.task)
+    else this.taskSources.set(key, { ...snapshot.task })
+    if (snapshot.name !== undefined) this.taskNames.set(key, snapshot.name)
+    this.persistTasks()
+    const restored = errorMessage ? redownloadFailureStatus(snapshot.status, errorMessage) : { ...snapshot.status }
+    this.statuses.set(key, restored)
+    const listener = this.callbacks.get(key) || this.globalListener
+    if (listener) listener(this.toTorrentStatus(key, restored))
+  }
+
+  // 视频任务进入错误态：若这是一次「重新下载」，按快照恢复重下前的 done / 文件列表 / 文件路径，
+  // 只把错误挂到任务上——「文件已丢失 + 重新下载」入口留在详情页，任务也不会从列表消失
+  private failVideoDownload(key: string, current: AriaStatus, errorMessage: string): void {
+    const rollback = this.redownloadRollbacks.get(key)
+    if (!rollback) { this.applyStatus(key, { ...current, status: 'error', errorMessage }); return }
+    this.redownloadRollbacks.delete(key)
+    this.restoreRedownloadSnapshot(key, rollback, errorMessage)
   }
 
   // ── 批量添加与清单导入导出（A6/A7）──────────────────────────────
@@ -1318,6 +1391,39 @@ class TorrentEngine {
     const plan = planCompatPlayback(streams, index)
     const note = streams.audioTracks.length > 1 ? `（保留第 ${index + 1} 条音轨 / 共 ${streams.audioTracks.length} 条）` : ''
     return { available: true, mode: plan.mode, reason: `${plan.reason}${note}`, durationSeconds: streams.durationSeconds, sizeBytes: toNumber(file.length), audioTracks: streams.audioTracks }
+  }
+
+  // 媒体信息（详情页 / 播放器「信息」面板）：ffprobe 优先，缺失时退回 ffmpeg -i 文本解析。
+  // 路径必须通过 findMediaFile 白名单校验；原始探测错误只写日志，面向用户一律友好文案。
+  async mediaInfo(infoHash: string, filePath: string): Promise<MediaInfo> {
+    const file = this.findMediaFile(infoHash, filePath)
+    const total = toNumber(file.length)
+    const completed = 'completedLength' in file ? toNumber(file.completedLength) : total
+    if (total > 0 && completed < total) throw new Error('文件尚未下载完成，下载完成后可查看媒体信息')
+    let readable: boolean
+    try {
+      const stat = statSync(file.path)
+      readable = stat.isFile() && stat.size > 0
+    } catch { readable = false }
+    if (!readable) throw new Error('文件不存在或不可读')
+    const binaries = await resolveFfmpeg()
+    if (!binaries) throw new Error('未找到 ffmpeg，可在设置页一键安装后再试')
+    try {
+      if (binaries.ffprobe) {
+        const { stdout, stderr } = await runCapture(binaries.ffprobe, probeCommand(file.path))
+        const info = parseMediaInfoJson(stdout)
+        if (info) return info
+        logger.warn('media-info', `ffprobe parse failed (${basename(file.path)}): ${(stderr || '').trim().slice(0, 300)}`)
+      } else {
+        const { stderr } = await runCapture(binaries.ffmpeg, ['-hide_banner', '-i', file.path])
+        const info = mediaInfoFromFfmpegText(stderr)
+        if (info) return info
+        logger.warn('media-info', `ffmpeg parse failed (${basename(file.path)}): ${(stderr || '').trim().slice(0, 300)}`)
+      }
+    } catch (error) {
+      logger.warn('media-info', `probe failed (${basename(file.path)}): ${getErrorMessage(error)}`)
+    }
+    throw new Error('无法读取媒体信息（文件可能尚未下载完整）')
   }
 
   async compatStart(infoHash: string, filePath: string, audioIndex = 0) {
@@ -1665,7 +1771,7 @@ class TorrentEngine {
     const magnetURI = type === 'bt' ? buildMagnetURI(hash, name, trackerList(this.trackerOverride).split(',')) : ''
     // 做种中（aria2 seeder=true 时状态仍是 active）：展示为「已完成」，否则会一直挂在「进行中」
     const state = mapAriaState({ status: status.status, seeder: status.seeder, isMetadata: this.metadataGids.has(status.gid) })
-    return { infoHash: hash, name, magnetURI, progress: computeProgress(downloaded, totalSize), downloadSpeed, uploadSpeed: toNumber(status.uploadSpeed), downloaded, totalSize, numPeers: toNumber(status.connections), timeRemaining: computeTimeRemaining(downloaded, totalSize, downloadSpeed), status: state, uploaded: toNumber(status.uploadLength), saveDir: status.dir || '', type, sourceUrl: type === 'bt' ? undefined : task?.source, error: state === 'error' ? status.errorMessage || '任务出错' : undefined, queuePosition: this.queuePositions.get(status.gid), addedAt: task?.addedAt, done: task?.done, files }
+    return { infoHash: hash, name, magnetURI, progress: computeProgress(downloaded, totalSize), downloadSpeed, uploadSpeed: toNumber(status.uploadSpeed), downloaded, totalSize, numPeers: toNumber(status.connections), timeRemaining: computeTimeRemaining(downloaded, totalSize, downloadSpeed), status: state, uploaded: toNumber(status.uploadLength), saveDir: status.dir || '', type, sourceUrl: type === 'bt' ? undefined : task?.source, error: status.errorMessage || (state === 'error' ? '任务出错' : undefined), queuePosition: this.queuePositions.get(status.gid), addedAt: task?.addedAt, done: task?.done, files }
   }
 
   private handleStream(request: IncomingMessage, response: ServerResponse) {

@@ -617,6 +617,15 @@ function setupIPC() {
     }
   })
 
+  // 媒体信息（详情页 / 播放器）：读 ffprobe 元信息，原始错误只写日志
+  ipcMain.handle('media:info', async (_event, infoHash: string, filePath: string) => {
+    try {
+      return { success: true, data: await torrentEngine.mediaInfo(String(infoHash), String(filePath)) }
+    } catch (error) {
+      return { success: false, error: getErrorMessage(error) }
+    }
+  })
+
   ipcMain.handle('media:compat-start', async (_event, infoHash: string, filePath: string, audioIndex?: number) => {
     try {
       return { success: true, data: await torrentEngine.compatStart(infoHash, filePath, Number(audioIndex) || 0) }
