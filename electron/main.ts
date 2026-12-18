@@ -31,7 +31,7 @@ import { clearPeopleData, extractAnalysisFrame, mergePersonsInto, nextAnalysisJo
 import { logger, listLogFiles, readLogTail } from './infra/logger'
 import { defaultDownloadDir, legacyDownloadDir, moveDirContents, resolveDownloadDir } from './infra/download-dir'
 import { buildDiagnostics } from './infra/diagnostics'
-import { isNewerVersion, parseLatestRelease } from './infra/update-check'
+import { initUpdater, getUpdateStatus, checkForUpdates as checkAppUpdates, installUpdate } from './infra/updater'
 import type { AiModelId, AppSettings, BrowseBounds, GlobalStat, LocalMediaEntry, MediaCollectionItem, ProxyTarget, TorrentStatus } from '../src/types'
 import type { DetectedFaceDraft } from '../src/services/people'
 
@@ -925,21 +925,13 @@ function setupIPC() {
     return { success: true }
   })
 
-  // 轻量更新检查（C7）：只读 GitHub Releases API 并比较版本，不做任何自动下载/安装
+  // 应用内更新：检查到新版本后自动下载；进度/完成状态通过 update:status 推送给渲染层
   ipcMain.handle('update:check', async () => {
-    try {
-      const response = await fetch('https://api.github.com/repos/dsjerry/btviewer/releases/latest', {
-        headers: { 'user-agent': `BTViewer/${app.getVersion()}`, accept: 'application/vnd.github+json' },
-        signal: AbortSignal.timeout(8000)
-      })
-      if (!response.ok) return { success: false, error: response.status === 404 ? '仓库还没有发布 Release' : `GitHub 返回 ${response.status}` }
-      const release = parseLatestRelease(await response.text())
-      if (!release) return { success: false, error: '无法解析 Release 信息' }
-      const current = app.getVersion()
-      return { success: true, data: { ...release, current, hasUpdate: isNewerVersion(release.version, current) } }
-    } catch (error) {
-      return { success: false, error: `检查更新失败：${getErrorMessage(error)}` }
-    }
+    try { await checkAppUpdates(); return { success: true } } catch (error) { return { success: false, error: getErrorMessage(error) } }
+  })
+  ipcMain.handle('update:status', () => ({ success: true, data: getUpdateStatus() }))
+  ipcMain.handle('update:install', () => {
+    try { installUpdate(); return { success: true } } catch (error) { return { success: false, error: getErrorMessage(error) } }
   })
 
   // 运行日志（C5）：只读日志目录里的文件，fileName 必须在列出的清单内
@@ -1356,6 +1348,9 @@ app.whenReady().then(async () => {
     logger.error('engine', `媒体流服务启动失败：${getErrorMessage(error)}`)
   }
   await createWindow()
+  initUpdater((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:status', status)
+  })
   createTray()
   // 首次启动时命令行里带的种子/磁力（含打包后的文件关联双击）
   deliverInputs(process.argv.slice(1))

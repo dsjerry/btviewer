@@ -51,11 +51,12 @@ html[data-theme='light']{
 html[data-theme='light'] .log-line.warn,html[data-theme='light'] .log-line.warn .log-level{color:#8a6d1f}
 
 /* 剪贴板提示条（C4）：只提示不自动下载 */
-.clipboard-banner{display:flex;align-items:center;gap:10px;margin:18px 38px 0;padding:11px 16px;border:1px solid var(--border-accent-soft);border-radius:6px;color:var(--accent-text);background:var(--bg-accent-soft);font-size:13px}
-.clipboard-banner>span:first-child{color:var(--notice-strong)}
+.clipboard-banner,.update-banner{display:flex;align-items:center;gap:10px;margin:18px 38px 0;padding:11px 16px;border:1px solid var(--border-accent-soft);border-radius:6px;color:var(--accent-text);background:var(--bg-accent-soft);font-size:13px}
+.clipboard-banner>span:first-child,.update-banner>span:first-child{color:var(--notice-strong)}
 .clipboard-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11px 'DM Mono',monospace}
-.clipboard-banner .banner-dismiss{flex:none;padding:0 4px;border:0;background:transparent;color:inherit;font-size:17px}
-.clipboard-banner .small-button{flex:none;border-color:var(--border-accent-soft)}
+.update-banner>span:nth-child(2){flex:1;min-width:0}
+.clipboard-banner .banner-dismiss,.update-banner .banner-dismiss{flex:none;padding:0 4px;border:0;background:transparent;color:inherit;font-size:17px}
+.clipboard-banner .small-button,.update-banner .small-button{flex:none;border-color:var(--border-accent-soft)}
 
 /* 侧边栏底部：全局速度与一键限速（C2） */
 .sidebar-bottom{position:relative}

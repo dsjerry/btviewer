@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import AppIcon from './AppIcon'
 import { ipc } from '../services/ipc'
-import type { InstallCapabilities, LogEntry, LogFileInfo } from '../services/ipc'
+import type { InstallCapabilities, LogEntry, LogFileInfo, UpdateStatus } from '../services/ipc'
 import { t } from '../services/i18n'
+import { formatSize, formatSpeed } from '../services/task-meta'
 import { ConfirmDialog } from './ConfirmDialog'
 import pkg from '../../package.json'
 import { fieldPatch, requiresEngineRestart, validateField, type EditableField } from '../services/settings-fields'
@@ -347,20 +348,32 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
 
   const visibleLogs = logEntries.filter((entry) => logLevel === 'all' || entry.level === logLevel || (logLevel === 'WARN' && entry.level === 'ERROR'))
 
-  // 轻量更新检查（C7）：只查版本号，不自动下载
-  const [updateInfo, setUpdateInfo] = useState<{ state: 'idle' | 'checking' | 'done' | 'error'; message: string; url: string; notes: string }>({ state: 'idle', message: '', url: '', notes: '' })
-  const checkLatestRelease = async () => {
-    setUpdateInfo({ state: 'checking', message: t('settings.checkingRelease'), url: '', notes: '' })
-    const result = await ipc.checkLatestRelease().catch(() => null)
-    if (!result?.success || !result.data) {
-      setUpdateInfo({ state: 'error', message: result?.error || t('settings.checkFailed'), url: RELEASES_URL, notes: '' })
-      return
+  // 应用内更新：主进程推送检查/下载/完成状态；页面重新进入时同步一次当前状态
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle', current: pkg.version })
+  useEffect(() => {
+    try {
+      const unsubscribe = ipc.onUpdateStatus((next) => setUpdateStatus(next))
+      void ipc.updateStatus().then((result) => {
+        const data = result.success ? result.data : undefined
+        if (data && data.state !== 'idle') setUpdateStatus((current) => (current.state === 'idle' ? data : current))
+      }).catch(() => undefined)
+      return unsubscribe
+    } catch { return () => undefined }
+  }, [])
+  const checkForUpdates = async () => {
+    setUpdateStatus((current) => ({ ...current, state: 'checking', message: undefined, percent: undefined, transferred: undefined, total: undefined, bytesPerSecond: undefined, canInstall: false }))
+    const result = await ipc.updateCheck().catch(() => null)
+    if (!result?.success) {
+      setUpdateStatus((current) => (current.state === 'error' ? current : { ...current, state: 'error', message: result?.error || t('settings.checkFailed'), canInstall: false }))
     }
-    const { hasUpdate, version, url, notes } = result.data
-    setUpdateInfo(hasUpdate
-      ? { state: 'done', message: `发现新版本 v${version}`, url: url || RELEASES_URL, notes }
-      : { state: 'done', message: t('settings.latestVersion', { version: result.data.current }), url: RELEASES_URL, notes: '' })
   }
+  const installUpdate = async () => {
+    const result = await ipc.updateInstall().catch(() => null)
+    if (!result?.success) {
+      setUpdateStatus((current) => ({ ...current, state: 'error', message: result?.error || t('settings.updateFailed'), canInstall: false }))
+    }
+  }
+  const updateNotesLine = updateStatus.notes?.split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 100)
 
   return (
     <div className="page-content">
@@ -672,13 +685,39 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
             <h3>版本更新 <small className="version-tag">v{pkg.version}</small></h3>
             <p>{t('settings.updateHint')}</p>
             <div className="settings-row">
-              <button className="small-button" onClick={() => void checkLatestRelease()} disabled={updateInfo.state === 'checking'}>{updateInfo.state === 'checking' ? t('settings.checking') : t('settings.checkUpdates')}</button>
-              <button className="small-button" onClick={() => void openExternal(updateInfo.url || RELEASES_URL)}>{t('settings.openReleases')}</button>
+              {updateStatus.state === 'downloaded' && updateStatus.canInstall
+                ? <button className="small-button primary" onClick={() => void installUpdate()}>{t('settings.restartToUpdate')}</button>
+                : <button className="small-button" onClick={() => void checkForUpdates()} disabled={updateStatus.state === 'checking' || updateStatus.state === 'downloading'}>{updateStatus.state === 'checking' ? t('settings.checking') : t('settings.checkUpdates')}</button>}
+              <button className="small-button" onClick={() => void openExternal(updateStatus.url || RELEASES_URL)}>{t('settings.openReleases')}</button>
             </div>
-            {updateInfo.state !== 'idle' && updateInfo.state !== 'checking' && (
-              <p className={updateInfo.state === 'error' ? 'field-error' : 'field-ok'}>
-                {updateInfo.message}
-                {updateInfo.notes ? `：${updateInfo.notes.split('\n')[0].slice(0, 80)}` : ''}
+            {updateStatus.state === 'checking' && <p className="field-hint">{t('settings.checkingRelease')}</p>}
+            {updateStatus.state === 'downloading' && (
+              <>
+                <p className="field-hint">{t('settings.updateDownloading', { version: updateStatus.version || '' })}</p>
+                <div className="install-progress">
+                  <span className="bar"><span style={{ width: `${updateStatus.percent ?? 0}%` }} /></span>
+                  <small>
+                    {updateStatus.percent ?? 0}%
+                    {updateStatus.total ? ` · ${formatSize(updateStatus.transferred ?? 0)} / ${formatSize(updateStatus.total)}` : ''}
+                    {updateStatus.bytesPerSecond ? ` · ${formatSpeed(updateStatus.bytesPerSecond)}` : ''}
+                  </small>
+                </div>
+              </>
+            )}
+            {updateStatus.state !== 'idle' && updateStatus.state !== 'checking' && updateStatus.state !== 'downloading' && (
+              <p className={updateStatus.state === 'error' ? 'field-error' : 'field-ok'}>
+                {updateStatus.state === 'not-available'
+                  ? t('settings.latestVersion', { version: updateStatus.current || pkg.version })
+                  : updateStatus.state === 'error'
+                    ? updateStatus.message || t('settings.checkFailed')
+                    : updateStatus.state === 'downloaded'
+                      ? updateStatus.canInstall
+                        ? t('settings.updateDownloaded', { version: updateStatus.version || '' })
+                        : t('settings.updateDmgReady')
+                      : updateStatus.manual
+                        ? t('settings.updateManual', { version: updateStatus.version || '' })
+                        : t('settings.updateAvailable', { version: updateStatus.version || '' })}
+                {updateStatus.notes && (updateStatus.state === 'available' || updateStatus.state === 'downloaded') ? `：${updateNotesLine}` : ''}
               </p>
             )}
           </div>

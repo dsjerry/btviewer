@@ -155,17 +155,29 @@ export interface ElectronAPI {
   listLogs: () => Promise<IPCResult<LogFileInfo[]>>
   readLogs: (maxLines?: number, fileName?: string) => Promise<IPCResult<{ name: string; entries: LogEntry[] }>>
   getDiagnostics: () => Promise<IPCResult<string>>
-  checkLatestRelease: () => Promise<IPCResult<UpdateCheckResult>>
+  // 应用内更新：检查并自动开始下载；状态通过 onUpdateStatus 推送，重启安装走 updateInstall
+  updateCheck: () => Promise<IPCResult>
+  updateStatus: () => Promise<IPCResult<UpdateStatus>>
+  updateInstall: () => Promise<IPCResult>
+  onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void
 }
 
-// 轻量更新检查结果（C7）
-export interface UpdateCheckResult {
+// 应用内更新状态（主进程 → 渲染层事件与状态查询共用）
+export interface UpdateStatus {
+  state: 'idle' | 'checking' | 'not-available' | 'available' | 'downloading' | 'downloaded' | 'error'
   current: string
-  version: string
-  url: string
-  publishedAt: string
-  notes: string
-  hasUpdate: boolean
+  version?: string
+  notes?: string
+  url?: string
+  percent?: number
+  transferred?: number
+  total?: number
+  bytesPerSecond?: number
+  message?: string
+  // 需要手动打开 Releases 下载（开发模式、Linux deb 等）
+  manual?: boolean
+  // 已下载完成且可在应用内重启安装
+  canInstall?: boolean
 }
 
 declare global {
@@ -313,5 +325,8 @@ export const ipc: ElectronAPI = {
   listLogs: () => getElectronAPI().listLogs(),
   readLogs: (maxLines, fileName) => getElectronAPI().readLogs(maxLines, fileName),
   getDiagnostics: () => getElectronAPI().getDiagnostics(),
-  checkLatestRelease: () => getElectronAPI().checkLatestRelease()
+  updateCheck: () => getElectronAPI().updateCheck(),
+  updateStatus: () => getElectronAPI().updateStatus(),
+  updateInstall: () => getElectronAPI().updateInstall(),
+  onUpdateStatus: (callback) => getElectronAPI().onUpdateStatus(callback)
 }

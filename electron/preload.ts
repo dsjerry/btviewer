@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { BrowseBounds, ProxyTarget, SmartCollectionRules, SniffedMedia } from '../src/types'
 // 类型单一来源：接口定义在 src/services/ipc.ts，这里注解后方法签名不匹配会在编译期暴露
-import type { ElectronAPI } from '../src/services/ipc'
+import type { ElectronAPI, UpdateStatus } from '../src/services/ipc'
 import type { AiModelId, CompatProgressEvent, GlobalStat, TorrentStatus } from '../src/types'
 import type { DetectedFaceDraft } from '../src/services/people'
 
@@ -208,7 +208,14 @@ const electronAPI: ElectronAPI = {
   listLogs: () => ipcRenderer.invoke('logs:list'),
   readLogs: (maxLines?: number, fileName?: string) => ipcRenderer.invoke('logs:read', maxLines, fileName),
   getDiagnostics: () => ipcRenderer.invoke('diagnostics:get'),
-  checkLatestRelease: () => ipcRenderer.invoke('update:check')
+  updateCheck: () => ipcRenderer.invoke('update:check'),
+  updateStatus: () => ipcRenderer.invoke('update:status'),
+  updateInstall: () => ipcRenderer.invoke('update:install'),
+  onUpdateStatus: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload as UpdateStatus)
+    ipcRenderer.on('update:status', listener)
+    return () => ipcRenderer.removeListener('update:status', listener)
+  }
 }
 
 contextBridge.exposeInMainWorld('electronAPI', electronAPI)
