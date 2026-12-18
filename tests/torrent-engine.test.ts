@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildMagnetURI, classifyInput, getFileType, infoHashFromMagnet, isUnderRoot, parseMetalink, srtToVtt, stableKey, torrentInfoHash, trackerList } from '../electron/engine/torrent-engine'
+import { base32ToHex, buildMagnetURI, classifyInput, getFileType, infoHashFromMagnet, isUnderRoot, isV2OnlyMagnet, parseMetalink, srtToVtt, stableKey, torrentInfoHash, trackerList } from '../electron/engine/torrent-engine'
 
 // 引擎模块引入了 electron，但被测的纯逻辑函数不会触达它
 vi.mock('electron', () => ({}))
@@ -19,6 +19,23 @@ describe('infoHashFromMagnet', () => {
   it('returns empty for magnets without a btih hash', () => {
     expect(infoHashFromMagnet('magnet:?xt=urn:btmh:1220abcdef')).toBe('')
     expect(infoHashFromMagnet('not a magnet')).toBe('')
+  })
+  it('normalises 32-char base32 btih to 40-char hex', () => {
+    const base32 = 'BCW2LJ5GDA5K4HQJ3AY56Z2I2VTASWQQ'
+    expect(base32ToHex(base32)).toBe('08ada5a7a6183aae1e09d831df6748d566095a10')
+    expect(infoHashFromMagnet(`magnet:?xt=urn:btih:${base32}&dn=x`)).toBe('08ada5a7a6183aae1e09d831df6748d566095a10')
+  })
+  it('base32 归一化后与 hex 磁力去重一致', () => {
+    const hex = '08ada5a7a6183aae1e09d831df6748d566095a10'
+    expect(infoHashFromMagnet(`magnet:?xt=urn:btih:${hex.toUpperCase()}`)).toBe(infoHashFromMagnet('magnet:?xt=urn:btih:BCW2LJ5GDA5K4HQJ3AY56Z2I2VTASWQQ'))
+  })
+  it('invalid base32 returns empty', () => {
+    expect(base32ToHex('not-base32!!')).toBe('')
+    expect(base32ToHex('ABC')).toBe('')
+  })
+  it('flags v2-only btmh magnets', () => {
+    expect(isV2OnlyMagnet('magnet:?xt=urn:btmh:1220' + 'ab'.repeat(32))).toBe(true)
+    expect(isV2OnlyMagnet('magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10&xt=urn:btmh:1220' + 'ab'.repeat(32))).toBe(false)
   })
 })
 
@@ -106,6 +123,13 @@ describe('buildMagnetURI', () => {
     expect(buildMagnetURI('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', 'x').startsWith('magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')).toBe(true)
     expect(buildMagnetURI('gid-123', 'x')).toBe('')
     expect(buildMagnetURI('', 'x')).toBe('')
+  })
+  it('builds v2 magnet with btmh for 64-char hex hash', () => {
+    const v2 = 'ab'.repeat(32)
+    expect(buildMagnetURI(v2, '')).toBe(`magnet:?xt=urn:btmh:1220${v2}`)
+  })
+  it('normalises 40-char hex to lowercase', () => {
+    expect(buildMagnetURI('2DD9DE911E0AEADCE51C9A6D6DF96B21C0524458', '')).toBe('magnet:?xt=urn:btih:2dd9de911e0aeadce51c9a6d6df96b21c0524458')
   })
 })
 

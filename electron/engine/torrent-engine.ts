@@ -11,7 +11,7 @@ import { defaultDownloadDir, rewriteTaskFilePaths } from '../infra/download-dir'
 import { writeJsonAtomic } from '../stores/storage'
 import { clearDetectCache, detectBinary, detectJsRuntime, isHlsUrl, jsRuntimeArg, parseProgressLine, probeVideoSite, spawnYtdlpDownload, videoFormat, type VideoProbe } from '../ytdlp/ytdlp-engine'
 import { classifyYtdlpFailure, describeYtdlpFailure, describeYtdlpSpawnFailure, ytdlpFailureMessageFor } from '../ytdlp/ytdlp-errors'
-import { PRIORITIZE_TAIL, ariaSize, prioritizePieceOption } from './stream-priority'
+import { DEFAULT_READ_WINDOW, PRIORITIZE_TAIL, ariaSize, prioritizePieceOption, tailPriorityBytes } from './stream-priority'
 import { compatCommand, parseFfmpegProgress, parseMediaInfo, parseProbeJson, planCompatPlayback, probeCommand, type CompatMode, type MediaStreams } from '../stream/media-transcode'
 import { parseStereoFromProbe, probeStereoFromContainer } from '../stream/stereo-detect'
 import { mediaInfoFromFfmpegText, parseMediaInfoJson } from '../stream/media-info'
@@ -21,15 +21,15 @@ import { encodeUpstreamUrl, isRelativeReference, resolveReference, rewriteHlsMan
 import { buildBtTrackers, splitTrackers } from './tracker-merge'
 import { decideMetadataPhase } from './metadata-wait'
 import { redownloadFailureStatus, redownloadTransitionStatus } from './redownload'
-import { countPieces, isRangeDownloaded, pieceLengthFromBitfield } from './piece-availability'
-import { companionSubtitleIndexes, mergeSelectFileIndexes } from './file-selection'
-import { filterMetadataPlaceholders, resolveTaskName, displayNameFromMagnet } from './torrent-display'
+import { countPieces, isRangeDownloaded, pieceLengthFromBitfield, probeRanges, readyRangeWindow, RANGE_CHECK_WINDOW_BYTES } from './piece-availability'
+import { companionSubtitleIndexes, mergePlaybackSelection, mergeSelectFileIndexes } from './file-selection'
+import { filterMetadataPlaceholders, isMetadataPlaceholder, resolveTaskName, displayNameFromMagnet } from './torrent-display'
 import { buildRangeResponse, getMime, isAttachableSubtitle, isWithinRoot, parseStreamRoute, tokenMatches, type StreamRoute } from '../stream/stream-server'
-import { computeProgress, computeTimeRemaining, isFinished as isFinishedBytes, mapAriaState, retryDelayMs, selectFileIndexes } from './aria-status'
+import { computeProgress, computeTimeRemaining, isFinished as isFinishedBytes, mapAriaState, mergePolledStatus, nextRetryAttempt, sameAriaStatus, selectFileIndexes } from './aria-status'
 import { extractEmbeddedCover } from '../stream/cover-art'
 import { ensureSprite } from '../stream/sprite-service'
 import type { ChildProcess } from 'child_process'
-import type { CompatProgressEvent, GlobalStat, MediaInfo, ProxyTarget, SpriteMeta, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
+import type { CompatProgressEvent, GlobalStat, MediaInfo, PreparePlaybackResult, ProxyTarget, SpriteMeta, StreamReadyInfo, TaskProtocol, TorrentFileInfo, TorrentStatus } from '../../src/types'
 import { LOCAL_MEDIA_HASH } from '../../src/types'
 
 // 渲染层用 fetch 探测数据就绪（跨源），需要放行这些预检头；真正的内容访问仍由 token 把关
@@ -64,7 +64,10 @@ const DEFAULT_TRACKERS = [
 type RpcResponse<T> = { result?: T; error?: { code: number; message: string } }
 type AriaFile = { index: string; path: string; length: string; completedLength: string; selected: string }
 type AriaStatus = { gid: string; status: string; bitfield?: string; totalLength: string; completedLength: string; downloadSpeed: string; uploadSpeed: string; uploadLength?: string; connections: string; dir: string; errorMessage?: string; errorCode?: string; seeder?: string; bittorrent?: { infoHash?: string; info?: { name?: string }; announceList?: string[][] }; info?: string; followedBy?: string[]; belongsTo?: string; files?: AriaFile[] }
-type TaskSource = { source: string; done: boolean; type: TaskProtocol; name?: string; client?: string; noCookies?: boolean; filePath?: string; addedAt?: number }
+type TaskSource = { source: string; done: boolean; type: TaskProtocol; name?: string; client?: string; noCookies?: boolean; filePath?: string; addedAt?: number; selectFile?: string }
+// aria2 轮询 keys：快速轮询去掉体积大的 files/bittorrent，每 5 秒（以及新 gid）补一次完整字段
+const ARIA_FULL_KEYS = ['gid', 'status', 'bitfield', 'totalLength', 'completedLength', 'downloadSpeed', 'uploadSpeed', 'uploadLength', 'connections', 'dir', 'errorMessage', 'errorCode', 'seeder', 'info', 'followedBy', 'belongsTo', 'bittorrent', 'files']
+const ARIA_FAST_KEYS = ARIA_FULL_KEYS.filter((key) => key !== 'files' && key !== 'bittorrent')
 type RedownloadSnapshot = { task: TaskSource; status: AriaStatus; name?: string }
 type AriaPeer = { peerId: string; ip: string; port: string; bitfield: string; amChoking: string; peerChoking: string; downloadSpeed: string; uploadSpeed: string; seeder: string }
 
@@ -126,13 +129,49 @@ function getErrorMessage(error: unknown) { return error instanceof Error ? error
 // 兼容已有调用方（main.ts 的 shell:open-path）：判定逻辑集中在 stream-server
 const isUnderRoot = isWithinRoot
 function toNumber(value: string | undefined) { return Number(value || 0) || 0 }
-function infoHashFromMagnet(value: string) { return value.match(/[?&]xt=urn:btih:([a-z\d]{32,40})/i)?.[1]?.toLowerCase() || '' }
+// base32（BEP 9 允许的 32 位 btih）→ 40 位十六进制：先归一化，任务 key / 去重 / 磁力构造才能一致
+function base32ToHex(value: string): string {
+  const clean = (value || '').trim().replace(/=+$/, '').toUpperCase()
+  if (!clean || !/^[A-Z2-7]+$/.test(clean)) return ''
+  let buffer = 0
+  let bits = 0
+  let hex = ''
+  for (const char of clean) {
+    const index = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char)
+    if (index < 0) return ''
+    buffer = (buffer << 5) | index
+    bits += 5
+    while (bits >= 8) {
+      bits -= 8
+      hex += ((buffer >> bits) & 0xff).toString(16).padStart(2, '0')
+      buffer &= (1 << bits) - 1
+    }
+  }
+  return hex.length === 40 ? hex : ''
+}
+
+function infoHashFromMagnet(value: string) {
+  const match = value.match(/[?&]xt=urn:btih:([a-z2-7]{32}|[a-f\d]{40})(?:&|$)/i)
+  if (!match) return ''
+  const raw = match[1]
+  return /^[a-f\d]{40}$/i.test(raw) ? raw.toLowerCase() : base32ToHex(raw)
+}
+
+function isV2OnlyMagnet(value: string) {
+  return /[?&]xt=urn:btmh:/i.test(value) && !infoHashFromMagnet(value)
+}
 // SRT 转 WebVTT 逻辑在 src/services/subtitle.ts（渲染层本地字幕复用同一实现）
 import { srtToVtt } from '../../src/services/subtitle'
-// 由 infoHash 构造可分享的磁力链接（含名称与 tracker）；hash 尚未就绪（仍是 gid）时返回空串
+// 由 infoHash 构造可分享的磁力链接（含名称与 tracker）；hash 尚未就绪（仍是 gid）时返回空串。
+// v1：40 位 hex 或 32 位 base32 用 btih；v2：64 位 hex 用 btmh（带 sha2-256 multihash 前缀 1220）
 function buildMagnetURI(hash: string, name: string, trackers: string[] = []) {
-  if (!/^[a-z\d]{32,40}$/i.test(hash)) return ''
-  const params = [`xt=urn:btih:${hash}`]
+  const value = (hash || '').trim()
+  let xt: string
+  if (/^[a-f\d]{40}$/i.test(value)) xt = `xt=urn:btih:${value.toLowerCase()}`
+  else if (/^[a-z2-7]{32}$/i.test(value)) xt = `xt=urn:btih:${value}`
+  else if (/^[a-f\d]{64}$/i.test(value)) xt = `xt=urn:btmh:1220${value.toLowerCase()}`
+  else return ''
+  const params = [xt]
   if (name) params.push(`dn=${encodeURIComponent(name)}`)
   for (const tracker of trackers) params.push(`tr=${encodeURIComponent(tracker)}`)
   return `magnet:?${params.join('&')}`
@@ -274,6 +313,20 @@ class TorrentEngine {
   // 每个任务的自动重试次数（成功完成后清零）
   private retryCounts = new Map<string, number>()
   private retryTimers = new Map<string, NodeJS.Timeout>()
+  // 状态轮询节拍：每 5 拍拉一次完整字段（files/bittorrent）与 stopped 列表
+  private pollTick = 0
+  // 启动/恢复时强制校验已下载数据（设置页开关，默认关闭）
+  private verifyOnStart = false
+  // 按需 check-integrity：重试/重下/恢复时无 control 文件才带上
+  private pendingIntegrity = new Set<string>()
+  // 重试/重下后待恢复的 BT 选择与自动继续（磁力需等元数据/文件列表到手再下发）
+  private pendingBtRestore = new Map<string, { selectFile?: string; autoStart: boolean }>()
+  private pendingRestoreRunning = new Set<string>()
+  // 任务级串行队列：preparePlayback / downloadTorrent / resume 不再互相踩竞态
+  private taskLocks = new Map<string, Promise<void>>()
+  // magnetURI / tracker 缓存（每秒 toTorrentStatus 不再重复 split 与拼接）
+  private trackerCsv = ''
+  private magnetCache = new Map<string, string>()
   // 「全部暂停」时被本次暂停的任务，便于「恢复全部」只恢复这些，不误启动用户自己暂停的任务
   private pauseAllHashes = new Set<string>()
   // ── 兼容播放（B1）：ffmpeg 转封装/转码会话（内置播放器解不了的编码用它兜底）
@@ -287,7 +340,7 @@ class TorrentEngine {
     ytdlpPath?: string; proxy?: string; ytdlpBrowser?: string
     listenPort?: string; enableDht?: boolean; enablePex?: boolean; enableLpd?: boolean; btEncryption?: 'auto' | 'require'
     seedMode?: 'off' | 'ratio' | 'time'; seedRatio?: number; seedMinutes?: number
-    streamPriority?: boolean; autoRetry?: boolean; maxRetries?: number
+    streamPriority?: boolean; verifyOnStart?: boolean; autoRetry?: boolean; maxRetries?: number
   }) {
     if (options.downloadDir !== undefined) {
       // 空串 = 恢复默认目录（系统「下载」目录下的 BTViewer）
@@ -299,7 +352,12 @@ class TorrentEngine {
       mkdirSync(target, { recursive: true })
       if (this.serverPort) void this.rpc('changeGlobalOption', [{ dir: target }]).catch((e) => logger.error('configure', 'dir failed: ' + getErrorMessage(e)))
     }
-    if (options.trackers !== undefined) this.trackerOverride = options.trackers
+    if (options.trackers !== undefined) {
+      this.trackerOverride = options.trackers
+      // tracker 列表变了：清掉缓存，下一次 toTorrentStatus 重新拼接 magnetURI
+      this.trackerCsv = ''
+      this.magnetCache.clear()
+    }
     if (options.maxConcurrentDownloads && options.maxConcurrentDownloads > 0) {
       this.maxConcurrent = options.maxConcurrentDownloads
       if (this.serverPort) void this.rpc('changeGlobalOption', [{ 'max-concurrent-downloads': String(this.maxConcurrent) }]).catch((e) => logger.error('configure', 'max-concurrent failed: ' + getErrorMessage(e)))
@@ -333,6 +391,7 @@ class TorrentEngine {
     if (options.seedRatio !== undefined && Number.isFinite(options.seedRatio)) this.seedRatio = Math.min(100, Math.max(0, options.seedRatio))
     if (options.seedMinutes !== undefined && Number.isFinite(options.seedMinutes)) this.seedMinutes = Math.min(60 * 24 * 30, Math.max(1, Math.floor(options.seedMinutes)))
     if (options.streamPriority !== undefined) this.streamPriority = options.streamPriority
+    if (options.verifyOnStart !== undefined) this.verifyOnStart = options.verifyOnStart
     if (options.autoRetry !== undefined) this.autoRetry = options.autoRetry
     if (options.maxRetries !== undefined && Number.isFinite(options.maxRetries)) this.maxRetries = Math.min(10, Math.max(0, Math.floor(options.maxRetries)))
   }
@@ -381,6 +440,57 @@ class TorrentEngine {
     try { writeJsonAtomic(this.tasksFile(), { tasks: [...this.taskSources].map(([hash, task]) => ({ hash, ...task })) }, 2) } catch (error) { logger.error('tasks', `persist failed: ${getErrorMessage(error)}`) }
   }
 
+  // 任务级串行化：同一任务的任务变更操作（起播准备 / 选择下载 / 重试重下）按提交顺序执行，
+  // 避免 preparePlayback 与 downloadTorrent/resume 并发交错把 changeOption 打到 ACTIVE 任务上。
+  private serializeTask<T>(hash: string, task: () => Promise<T>): Promise<T> {
+    const key = hash.toLowerCase()
+    const previous = this.taskLocks.get(key) || Promise.resolve()
+    const run = previous.catch(() => undefined).then(task)
+    const tail = run.then(() => undefined, () => undefined)
+    this.taskLocks.set(key, tail)
+    void tail.then(() => { if (this.taskLocks.get(key) === tail) this.taskLocks.delete(key) })
+    return run
+  }
+
+  // aria2 的 BT control 文件（默认 <dir>/<infohash>.aria2，大小写各家版本不一，一并探测）
+  private controlFileExists(dir: string, hash: string): boolean {
+    if (!hash) return true
+    const root = dir || this.effectiveDownloadDir()
+    return existsSync(join(root, `${hash}.aria2`)) || existsSync(join(root, `${hash.toUpperCase()}.aria2`))
+  }
+
+  // 按需下发 check-integrity：全局 verifyOnStart、重试/重下、恢复时无 control 文件才开；默认不再全量重哈希
+  private shouldCheckIntegrity(hash: string, dir: string): boolean {
+    const key = (hash || '').toLowerCase()
+    if (key && this.pendingIntegrity.delete(key)) return true
+    if (this.verifyOnStart) return true
+    return !!this.taskSources.get(key)?.done && !this.controlFileExists(dir, key)
+  }
+
+  // 把显式选择（select-file）写进持久化的 TaskSource，供重试/重下/重启后恢复
+  private persistSelectFile(hash: string, selection: string) {
+    if (!selection) return
+    const key = this.taskSources.has(hash) ? hash : this.taskSources.has(hash.toLowerCase()) ? hash.toLowerCase() : ''
+    if (!key) return
+    const task = this.taskSources.get(key)!
+    if (task.selectFile === selection) return
+    task.selectFile = selection
+    this.persistTasks()
+  }
+
+  // 从 aria2 文件列表反推当前选择（全选返回 undefined，表示 aria2 默认全选）
+  private selectedIndexesFromFiles(files?: AriaFile[]): string | undefined {
+    if (!files?.length) return undefined
+    const all = files.map((file) => file.index)
+    const selected = files.filter((file) => file.selected !== 'false').map((file) => file.index)
+    return selected.length === all.length ? undefined : selected.join(',')
+  }
+
+  private trackers(): string[] {
+    if (!this.trackerCsv) this.trackerCsv = trackerList(this.trackerOverride)
+    return this.trackerCsv.split(',').filter(Boolean)
+  }
+
   // 旧下载目录 → 新目录迁移后，同步修正持久化的文件路径（视频任务的 filePath），
   // 否则恢复任务时 stat 旧路径必然失败，任务会被误判成「文件已丢失」
   migratePersistedPaths(from: string, to: string) {
@@ -394,11 +504,11 @@ class TorrentEngine {
 
   private restoreTasks() {
     try {
-      const raw = JSON.parse(readFileSync(this.tasksFile(), 'utf8')) as { tasks?: Array<{ hash: string; source: string; type?: TaskProtocol; name?: string; client?: string; noCookies?: boolean; filePath?: string; done?: boolean; addedAt?: number }> }
+      const raw = JSON.parse(readFileSync(this.tasksFile(), 'utf8')) as { tasks?: Array<{ hash: string; source: string; type?: TaskProtocol; name?: string; client?: string; noCookies?: boolean; filePath?: string; done?: boolean; addedAt?: number; selectFile?: string }> }
       for (const task of raw.tasks || []) {
         if (!task.source || this.taskSources.has(task.hash)) continue
         const type: TaskProtocol = task.type || 'bt'
-        this.taskSources.set(task.hash, { source: task.source, done: !!task.done, type, name: task.name, client: task.client, noCookies: task.noCookies, filePath: task.filePath, addedAt: task.addedAt })
+        this.taskSources.set(task.hash, { source: task.source, done: !!task.done, type, name: task.name, client: task.client, noCookies: task.noCookies, filePath: task.filePath, addedAt: task.addedAt, selectFile: task.selectFile })
         if (task.name) this.taskNames.set(task.hash, task.name)
         logger.info('tasks', `restoring ${task.hash}${task.done ? ' (complete)' : ''}`)
         if (type === 'video') {
@@ -417,9 +527,17 @@ class TorrentEngine {
           this.applyStatus(task.hash, { gid: task.hash, status: state, totalLength: total, completedLength: total, downloadSpeed: '0', uploadSpeed: '0', connections: '0', dir: this.dataDir, files })
           continue
         }
+        // 恢复前准备：BT 若有持久化选择，等元数据/文件列表到手后按原选择恢复（保持暂停态，不自动继续）；
+        // 恢复时缺 control 文件或开启「启动时校验」则按需带上 check-integrity
+        if (type === 'bt') {
+          const normalized = task.hash.toLowerCase()
+          if (task.selectFile) this.pendingBtRestore.set(normalized, { selectFile: task.selectFile, autoStart: false })
+          const dir = this.downloadDirOverride || this.dataDir || defaultDownloadDir()
+          if (this.verifyOnStart || !this.controlFileExists(dir, normalized)) this.pendingIntegrity.add(normalized)
+        }
         // 按持久化的类型直连恢复：web 类直链不再重复走 yt-dlp 探测
         const restore = type === 'bt' ? this.addTask(task.source, undefined, { wait: false }) : this.addDirect([task.source], undefined, { name: task.name })
-        void restore.catch((error) => {
+        void restore.then(() => { if (type === 'bt') void this.applyPendingBtRestore(task.hash) }).catch((error) => {
           logger.error('tasks', `restore failed for ${task.hash}: ${getErrorMessage(error)}`)
           this.taskSources.delete(task.hash)
           this.persistTasks()
@@ -469,7 +587,10 @@ class TorrentEngine {
     delete env.all_proxy
     delete env.ALL_PROXY
     if (process.platform === 'linux' && binary !== 'aria2c') env.LD_LIBRARY_PATH = `${dirname(binary)}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ''}`
-    const args = ['--enable-rpc=true', '--rpc-listen-all=false', `--rpc-listen-port=${rpcPort}`, `--rpc-secret=${this.secret}`, `--dir=${this.dataDir}`, '--continue=true', '--allow-overwrite=true', '--check-integrity=true', '--bt-enable-hook-after-hash-check=true', '--file-allocation=none']
+    // check-integrity 不再全局常开（每次启动/重启全量重哈希几十 GB 数据）；改为任务级按需下发（见 shouldCheckIntegrity）。
+    // bt-load-saved-metadata：磁力解析成功后会把 <infohash>.torrent 存到磁盘，重试/重下/重复添加直接读本地 metadata，
+    // 不再重新走 DHT/tracker 抓一次（aria2 默认值为 false）。
+    const args = ['--enable-rpc=true', '--rpc-listen-all=false', `--rpc-listen-port=${rpcPort}`, `--rpc-secret=${this.secret}`, `--dir=${this.dataDir}`, '--continue=true', '--allow-overwrite=true', '--bt-enable-hook-after-hash-check=true', '--bt-load-saved-metadata=true', '--file-allocation=none']
     // ── 网络发现与连通性（A3）：固定监听端口便于路由器端口映射；DHT/PEX/LPD 可按网络环境关闭
     if (this.listenPort) args.push(`--listen-port=${this.listenPort}`)
     args.push(`--enable-dht=${this.enableDht}`, `--enable-peer-exchange=${this.enablePex}`, `--bt-enable-lpd=${this.enableLpd}`)
@@ -912,6 +1033,8 @@ class TorrentEngine {
     const id = torrentId.trim()
     const isTorrentFile = id.toLowerCase().endsWith('.torrent')
     if (!id.startsWith('magnet:?') && !isTorrentFile) throw new Error('请输入有效的磁力链接或 torrent 文件路径')
+    // v2-only 磁力（urn:btmh）暂不支持：不能静默变成一个 gid-keyed 任务（复制磁力/去重/恢复都会失效）
+    if (!isTorrentFile && isV2OnlyMagnet(id)) throw new Error('暂不支持纯 v2（urn:btmh）磁力链接，请改用含 btih 的磁力链接或 .torrent 文件')
     // .torrent 自带 metadata：本地算出真实 infoHash，并用 pause 入库，等用户选择后再下载
     const hash = isTorrentFile ? torrentInfoHash(id) : infoHashFromMagnet(id)
     // 磁力里的 dn= 是拿不到 metadata 时唯一可读的名称
@@ -920,13 +1043,16 @@ class TorrentEngine {
     if (hash && this.statuses.has(hash) && !opts.replace) {
       if (onStatus) this.callbacks.set(hash, onStatus)
       const existing = this.statuses.get(hash)!
-      if (!existing.files?.length) await this.waitForMetadata(hash)
+      if (opts.wait !== false && !existing.files?.length) await this.waitForMetadata(hash)
       return this.toTorrentStatus(hash, this.statuses.get(hash) || existing)
     }
     // dir：任务级保存目录，覆盖全局下载目录
+    const targetDir = opts.dir || this.dataDir || this.effectiveDownloadDir()
+    // 按需 check-integrity（见 shouldCheckIntegrity）：默认不再全量重哈希已下载数据
+    const checkIntegrity = this.shouldCheckIntegrity(hash || '', targetDir)
     // seedOptions：做种策略是下载选项，只能建任务时给定
     // bt-prioritize-piece：边下边播优化，head/tail 优先保证起播（MP4 的 moov 可能在尾部）
-    const options = { ...this.seedOptions(), 'bt-tracker': resolveBtTrackers(id, isTorrentFile, this.trackerOverride), ...(this.streamPriority ? { 'bt-prioritize-piece': prioritizePieceOption() } : {}), ...(opts.dir ? { dir: opts.dir } : {}), ...(isTorrentFile ? { pause: 'true' } : { 'pause-metadata': 'true', 'bt-save-metadata': 'true' }) }
+    const options = { ...this.seedOptions(), 'bt-tracker': resolveBtTrackers(id, isTorrentFile, this.trackerOverride), ...(this.streamPriority ? { 'bt-prioritize-piece': prioritizePieceOption() } : {}), ...(checkIntegrity ? { 'check-integrity': 'true' } : {}), ...(opts.dir ? { dir: opts.dir } : {}), ...(isTorrentFile ? { pause: 'true' } : { 'pause-metadata': 'true', 'bt-save-metadata': 'true' }) }
     const gid = await this.rpc<string>('addUri', [[id], options])
     if (!isTorrentFile) {
       this.metadataGids.add(gid)
@@ -940,8 +1066,11 @@ class TorrentEngine {
       this.gidHashes.set(gid, key)
       if (onStatus) this.callbacks.set(key, onStatus)
     }
-    this.taskSources.set(key, { source: id, done: false, type: 'bt', addedAt: Date.now(), name: metadataName })
+    // 保留旧条目的 done/selectFile/addedAt（重新下载与恢复任务时不能丢）
+    const previous = this.taskSources.get(key) || this.taskSources.get(key.toLowerCase())
+    this.taskSources.set(key, { source: id, done: previous?.done ?? false, type: 'bt', addedAt: previous?.addedAt || Date.now(), name: metadataName || previous?.name, selectFile: previous?.selectFile })
     if (metadataName) this.taskNames.set(key, metadataName)
+    else if (previous?.name) this.taskNames.set(key, previous.name)
     this.persistTasks()
     if (isTorrentFile) return this.toTorrentStatus(key, first)
     if (opts.wait !== false) await this.waitForMetadata(key)
@@ -984,17 +1113,22 @@ class TorrentEngine {
     }
   }
 
+  // 显式「下载选中文件」：select-file 整体替换为选中集合（+ 单文件时的同名字幕）。
+  // 起播路径不再走这里，而是走 preparePlayback 的并集语义（不收缩已有勾选）。
   async downloadTorrent(infoHash: string, filePaths?: string[]) {
-    let status = await this.findStatus(infoHash)
-    const task = this.taskSources.get(infoHash.toLowerCase()) || this.taskSources.get(infoHash)
-    // 视频任务由 yt-dlp 全程管理：未在下载中时重新拉起（续传 .part），无需选择文件
-    if (task?.type === 'video') {
-      if (!this.videoProcs.has(status.gid) && status.status !== 'complete' && status.status !== 'error') this.startVideoDownload(status.gid, task.source, status.dir || this.dataDir)
-      return
-    }
-    // 可能是 metadata 父任务（complete、由后续任务接管展示）：先拿到真实文件列表再判断
-    if (status.followedBy?.length) status = await this.refreshGid(status.followedBy[0], infoHash.toLowerCase())
-    await this.startSelectedFiles(infoHash, status.gid, filePaths)
+    const hash = infoHash.toLowerCase()
+    return this.serializeTask(hash, async () => {
+      let status = await this.findStatus(infoHash)
+      const task = this.taskSources.get(hash) || this.taskSources.get(infoHash)
+      // 视频任务由 yt-dlp 全程管理：未在下载中时重新拉起（续传 .part），无需选择文件
+      if (task?.type === 'video') {
+        if (!this.videoProcs.has(status.gid) && status.status !== 'complete' && status.status !== 'error') this.startVideoDownload(status.gid, task.source, status.dir || this.dataDir)
+        return
+      }
+      // 可能是 metadata 父任务（complete、由后续任务接管展示）：先拿到真实文件列表再判断
+      if (status.followedBy?.length) status = await this.refreshGid(status.followedBy[0], hash)
+      await this.startSelectedFiles(hash, status.gid, filePaths)
+    })
   }
 
   // 按选中文件开始下载。aria2 的 select-file 控制「哪些文件参与下载」，未选中的文件不会写盘；
@@ -1006,16 +1140,128 @@ class TorrentEngine {
     const indexes = selectFileIndexes(files, filePaths, basename)
     if (filePaths?.length && !indexes.length) throw new Error('未找到指定的媒体文件')
     // 已完成的任务无需也无法再改选项，文件本身已在磁盘上
-    if (status.status !== 'complete') {
-      // 播放单个文件时，把同目录同名的字幕一起选中，边下边播能立刻用上字幕
-      const extras = filePaths?.length === 1
-        ? companionSubtitleIndexes(files.map((file) => ({ index: file.index, path: file.path, type: getFileType(file.path) })), filePaths[0])
-        : []
-      await this.rpc('changeOption', [gid, { 'select-file': mergeSelectFileIndexes(indexes, extras) }])
-      // changeOption 的 pause 选项不会解除暂停，必须显式 unpause
-      await this.rpc('unpause', [gid]).catch(() => undefined)
-    }
+    if (status.status === 'complete') { await this.refreshGid(gid, infoHash); return }
+    // 播放单个文件时，把同目录同名的字幕一起选中，边下边播能立刻用上字幕
+    const extras = filePaths?.length === 1
+      ? companionSubtitleIndexes(files.map((file) => ({ index: file.index, path: file.path, type: getFileType(file.path) })), filePaths[0])
+      : []
+    const selection = mergeSelectFileIndexes(indexes, extras)
+    const allSelected = files.every((file) => file.selected !== 'false')
+    const alreadyMatches = allSelected && selection === files.map((file) => file.index).join(',')
+    if (status.status === 'active' && alreadyMatches) return
+    const maxFile = files.reduce((max, file) => Math.max(max, toNumber(file.length)), 0)
+    const largest = files.find((file) => toNumber(file.length) === maxFile)
+    const payload: Record<string, string> = { 'select-file': selection }
+    if (this.streamPriority) payload['bt-prioritize-piece'] = prioritizePieceOption(0, DEFAULT_READ_WINDOW, tailPriorityBytes(maxFile, largest?.path))
+    // ACTIVE 任务上直接 changeOption(select-file) 会被 aria2 pause+restart（叠加 check-integrity 即全量重哈希）。
+    // 显式改选是用户操作：需要时先 pause 再合并下发，最后 unpause（只重启这一次）
+    if (status.status === 'active') await this.rpc('pause', [gid]).catch(() => undefined)
+    await this.rpc('changeOption', [gid, payload])
+    this.persistSelectFile(infoHash, selection)
+    // changeOption 的 pause 选项不会解除暂停，必须显式 unpause
+    await this.rpc('unpause', [gid]).catch(() => undefined)
     await this.refreshGid(gid, infoHash)
+  }
+
+  // 原子起播准备（B1+B5+C1）：把「播放文件并入选择集 + 分片优先 + unpause」收敛为一次主进程调用。
+  // 关键约束：任务 ACTIVE 时绝不下发 reserved-only 选项（aria2 会 pause+重启整个 BT 任务）；
+  // 只有在播放文件尚未被选中（必须改 select-file）时才允许一次受控的 pause→changeOption→unpause。
+  async preparePlayback(infoHash: string, options: { filePath?: string; offsetBytes?: number } = {}): Promise<PreparePlaybackResult> {
+    const hash = infoHash.toLowerCase()
+    return this.serializeTask(hash, async () => {
+      let status = await this.findStatus(infoHash)
+      const task = this.taskSources.get(hash) || this.taskSources.get(infoHash)
+      if (task?.type === 'video') {
+        if (status.status === 'paused') { this.resumeVideo(hash); return { applied: false, option: '', reason: 'video-resumed' } }
+        if (!this.videoProcs.has(status.gid) && status.status !== 'complete' && status.status !== 'error') this.startVideoDownload(status.gid, task.source, status.dir || this.dataDir)
+        return { applied: false, option: '', reason: 'video' }
+      }
+      if (status.followedBy?.length) status = await this.refreshGid(status.followedBy[0], hash)
+      const gid = status.gid
+      const files = status.files || []
+      if (!files.length) return { applied: false, option: '', reason: 'no-files' }
+      if (status.status === 'complete' || this.isFinished(status)) {
+        if (status.status === 'paused') await this.rpc('unpause', [gid]).catch(() => undefined)
+        return { applied: false, option: '', reason: 'complete' }
+      }
+      const filePath = options.filePath
+      const playing = filePath ? files.find((file) => file.path === filePath || basename(file.path) === filePath) : undefined
+      // 并集语义：保留已勾选文件，只把播放文件与伴随字幕并入，绝不收缩（避免其它集停止下载/任务提前 done）
+      let selectOption: string | undefined
+      if (playing) {
+        const extras = companionSubtitleIndexes(files.map((file) => ({ index: file.index, path: file.path, type: getFileType(file.path) })), playing.path)
+        const merged = mergePlaybackSelection(files.map((file) => ({ index: file.index, selected: file.selected })), [playing.index], extras)
+        const current = mergePlaybackSelection(files.map((file) => ({ index: file.index, selected: file.selected })), [], [])
+        if (merged && merged !== current) selectOption = merged
+      }
+      const option = this.streamPriority
+        ? prioritizePieceOption(options.offsetBytes || 0, DEFAULT_READ_WINDOW, tailPriorityBytes(playing ? toNumber(playing.length) : 0, playing?.path))
+        : ''
+      const payload: Record<string, string> = {}
+      if (selectOption) payload['select-file'] = selectOption
+      if (option) payload['bt-prioritize-piece'] = option
+      const active = status.status === 'active'
+      if (!active) {
+        // paused/waiting：选项直接落到 grOption（下次激活生效），不触发 restart/重哈希
+        if (Object.keys(payload).length) await this.rpc('changeOption', [gid, payload])
+        if (selectOption) this.persistSelectFile(hash, selectOption)
+        await this.rpc('unpause', [gid]).catch(() => undefined)
+        if (Object.keys(payload).length) logger.info('stream', `prepare playback ${hash}: ${option || '(priority off)'}${selectOption ? ` select=${selectOption}` : ''}`)
+        await this.refreshGid(gid, hash)
+        return { applied: Object.keys(payload).length > 0, option }
+      }
+      if (selectOption) {
+        // 播放文件原本未选中：必须改 select-file，一次受控重启（合并下发优先级，避免两次重启）
+        await this.rpc('pause', [gid]).catch(() => undefined)
+        await this.rpc('changeOption', [gid, payload])
+        this.persistSelectFile(hash, selectOption)
+        await this.rpc('unpause', [gid]).catch(() => undefined)
+        logger.info('stream', `prepare playback ${hash}: active task restarted once to include ${basename(playing!.path)}`)
+        await this.refreshGid(gid, hash)
+        return { applied: true, option, reason: 'selection-changed' }
+      }
+      // 已在下载中且无需改选择：不下发 changeOption（active 任务会被 pause+restart），任务建立时已有 head/tail 优先
+      return { applied: false, option, reason: 'active' }
+    })
+  }
+
+  // 重试/重下/恢复后按原选择恢复 BT 意图：磁力需等元数据（真实文件列表）到手再下发
+  private async applyPendingBtRestore(infoHash: string): Promise<void> {
+    const hash = infoHash.toLowerCase()
+    const pending = this.pendingBtRestore.get(hash)
+    if (!pending || this.pendingRestoreRunning.has(hash)) return
+    const status = this.statuses.get(hash) || this.statuses.get(infoHash)
+    if (!status) return
+    const allFiles = status.files || []
+    const files = allFiles.filter((file) => !isMetadataPlaceholder(file.path))
+    // 仍是 [METADATA] 占位/尚未拿到文件列表：等下一次状态刷新再试
+    if (!files.length || this.metadataGids.has(status.gid)) return
+    if (status.followedBy?.length && status.status !== 'active') return
+    if (status.status === 'complete') { this.pendingBtRestore.delete(hash); return }
+    this.pendingRestoreRunning.add(hash)
+    try {
+      const payload: Record<string, string> = {}
+      if (pending.selectFile) payload['select-file'] = pending.selectFile
+      if (this.streamPriority) {
+        const maxFile = files.reduce((max, file) => Math.max(max, toNumber(file.length)), 0)
+        const largest = files.find((file) => toNumber(file.length) === maxFile)
+        payload['bt-prioritize-piece'] = prioritizePieceOption(0, DEFAULT_READ_WINDOW, tailPriorityBytes(maxFile, largest?.path))
+      }
+      const active = status.status === 'active'
+      if (!active) {
+        if (Object.keys(payload).length) await this.rpc('changeOption', [status.gid, payload])
+      } else if (pending.selectFile) {
+        await this.rpc('pause', [status.gid]).catch(() => undefined)
+        await this.rpc('changeOption', [status.gid, payload])
+      }
+      if (pending.selectFile) this.persistSelectFile(hash, pending.selectFile)
+      if (pending.autoStart) await this.rpc('unpause', [status.gid]).catch(() => undefined)
+      this.pendingBtRestore.delete(hash)
+      logger.info('stream', `restored BT selection for ${hash}${pending.autoStart ? ' and resumed' : ''}`)
+      await this.refreshGid(status.gid, hash)
+    } catch (error) {
+      logger.warn('stream', `restore BT selection failed for ${hash}: ${getErrorMessage(error)}`)
+    } finally { this.pendingRestoreRunning.delete(hash) }
   }
 
   // ── 做种策略（A5）──────────────────────────────────────────────
@@ -1033,21 +1279,28 @@ class TorrentEngine {
   }
 
   // ── 边下边播（A1）──────────────────────────────────────────────
-  // 播放开始时把「已播放位置 + 预读窗口」标成优先分片。aria2 只接受对等待中任务改
-  // bt-prioritize-piece；正在下载的任务会报错，此时静默忽略——任务建立时已带 head/tail 优先，
-  // 相比默认的「最稀有分片优先」，顺序播放的等待时间显著更短。
+  // bt-prioritize-piece 是 aria2 的 reserved-only 选项：对 ACTIVE 任务 changeOption 会被 aria2
+  // pause+重启整个任务（1.37 实测），因此这里只对 paused/waiting 任务下发；active 时返回 applied:false + reason，
+  // 不再写「假成功」日志。拖动时也不应再调用本方法（起播由 preparePlayback 在 paused 阶段合并下发）。
   async prioritizeStream(infoHash: string, offsetBytes = 0) {
-    if (!this.streamPriority) return { applied: false, option: '' }
+    if (!this.streamPriority) return { applied: false, option: '', reason: 'disabled' }
     const status = await this.findStatus(infoHash)
-    const option = prioritizePieceOption(offsetBytes)
     const target = status.followedBy?.length ? await this.refreshGid(status.followedBy[0], infoHash.toLowerCase()) : status
+    const files = target.files || []
+    const playing = files.find((file) => getFileType(file.path) === 'video') || files[0]
+    const option = prioritizePieceOption(offsetBytes, DEFAULT_READ_WINDOW, tailPriorityBytes(playing ? toNumber(playing.length) : 0, playing?.path))
+    if (target.status === 'active') {
+      logger.info('stream', `prioritize skipped for ${infoHash}: task is active (changeOption would restart the whole torrent)`)
+      return { applied: false, option, reason: 'active' }
+    }
+    if (target.status === 'complete' || target.status === 'error') return { applied: false, option, reason: target.status }
     try {
       await this.rpc('changeOption', [target.gid, { 'bt-prioritize-piece': option }])
       logger.info('stream', `prioritize ${infoHash} → ${option}`)
       return { applied: true, option }
     } catch (error) {
       logger.info('stream', `prioritize skipped for ${infoHash}: ${getErrorMessage(error)}`)
-      return { applied: false, option }
+      return { applied: false, option, reason: getErrorMessage(error) }
     }
   }
 
@@ -1099,28 +1352,52 @@ class TorrentEngine {
     return hashes
   }
 
-  // 失败重试（A8）：清掉 aria2 里的结果记录（保留磁盘数据）后按原来源重新入队，
-  // --continue=true + --check-integrity=true 会复用已下载分片
-  async retryTorrent(infoHash: string) {
+  // 失败重试（A8）：清掉 aria2 里的结果记录（保留磁盘数据）后按原来源重新入队。
+  // 自动重试不再清 retryCounts（否则按次数退避永远停在 5s 无限重试）；只有手动点重试才清零。
+  // BT 任务重建后按持久化的 selectFile 恢复选择并 unpause（磁力需等元数据到手，由 pendingBtRestore 接手）。
+  async retryTorrent(infoHash: string, options: { manual?: boolean } = {}) {
     const hash = infoHash.toLowerCase()
-    const task = this.taskSources.get(hash) || this.taskSources.get(infoHash)
-    if (!task) throw new Error('任务来源已丢失，无法重试')
-    const status = this.statuses.get(hash) || this.statuses.get(infoHash)
-    for (const gid of new Set([...(status ? [status.gid] : []), ...(status?.followedBy || [])])) {
-      await this.rpc('remove', [gid]).catch(() => undefined)
-      await this.rpc('removeDownloadResult', [gid]).catch(() => undefined)
-      this.gidHashes.delete(gid)
-      this.metadataGids.delete(gid)
-    }
-    this.statuses.delete(hash)
-    this.statuses.delete(infoHash)
-    this.retryCounts.delete(hash)
-    this.taskSources.delete(hash)
-    this.taskSources.delete(infoHash)
-    this.persistTasks()
-    const restored = await this.addTask(task.source, undefined, { wait: false })
-    this.taskNames.set(restored.infoHash, task.name || restored.name)
-    return restored
+    return this.serializeTask(hash, async () => {
+      const task = this.taskSources.get(hash) || this.taskSources.get(infoHash)
+      if (!task) throw new Error('任务来源已丢失，无法重试')
+      const status = this.statuses.get(hash) || this.statuses.get(infoHash)
+      const savedSelection = task.selectFile || this.selectedIndexesFromFiles(status?.files)
+      const savedName = task.name || this.taskNames.get(hash) || this.taskNames.get(infoHash)
+      const savedAddedAt = task.addedAt
+      // 取消尚未触发的自动重试定时器，避免手动/自动重试后旧定时器再次重入队
+      const pendingTimer = this.retryTimers.get(hash)
+      if (pendingTimer) { clearTimeout(pendingTimer); this.retryTimers.delete(hash) }
+      this.pendingBtRestore.delete(hash)
+      for (const gid of new Set([...(status ? [status.gid] : []), ...(status?.followedBy || [])])) {
+        await this.rpc('remove', [gid]).catch(() => undefined)
+        await this.rpc('removeDownloadResult', [gid]).catch(() => undefined)
+        this.gidHashes.delete(gid)
+        this.metadataGids.delete(gid)
+      }
+      this.statuses.delete(hash)
+      this.statuses.delete(infoHash)
+      if (options.manual) this.retryCounts.delete(hash)
+      if (task.type === 'bt' && hash) this.pendingIntegrity.add(hash)
+      this.taskSources.delete(hash)
+      this.taskSources.delete(infoHash)
+      this.persistTasks()
+      const restored = await this.addTask(task.source, undefined, { wait: false })
+      const restoredKey = restored.infoHash.toLowerCase()
+      this.taskNames.set(restored.infoHash, savedName || restored.name)
+      const entry = this.taskSources.get(restored.infoHash) || this.taskSources.get(restoredKey)
+      if (entry) {
+        if (savedSelection) entry.selectFile = savedSelection
+        if (savedName) entry.name = savedName
+        if (savedAddedAt !== undefined) entry.addedAt = savedAddedAt
+      }
+      if (task.type === 'bt') {
+        this.pendingBtRestore.set(restoredKey, { selectFile: savedSelection, autoStart: true })
+        await this.applyPendingBtRestore(restoredKey).catch((error) => logger.warn('stream', `restore after retry failed: ${getErrorMessage(error)}`))
+      }
+      this.persistTasks()
+      const latest = this.statuses.get(restoredKey) || this.statuses.get(restored.infoHash) || this.statuses.get(hash)
+      return latest ? this.toTorrentStatus(restored.infoHash, latest) : restored
+    })
   }
 
   // 重新下载（详情页「重新下载」按钮）：面向「已完成但文件已不在磁盘」的任务，按原来源重新入队。
@@ -1129,6 +1406,11 @@ class TorrentEngine {
   // 期间渲染层轮询 getAllStatuses 拿不到这个任务 → 详情页卸载 → 用户看到「自动跳回首页」。
   async redownload(infoHash: string): Promise<TorrentStatus> {
     const hash = infoHash.toLowerCase()
+    return this.serializeTask(hash, () => this.redownloadLocked(infoHash))
+  }
+
+  private async redownloadLocked(infoHash: string): Promise<TorrentStatus> {
+    const hash = infoHash.toLowerCase()
     const key = this.taskSources.has(hash) ? hash : this.taskSources.has(infoHash) ? infoHash : ''
     const task = key ? this.taskSources.get(key) : undefined
     if (!task) throw new Error('任务来源已丢失，无法重新下载')
@@ -1136,6 +1418,7 @@ class TorrentEngine {
     const name = task.name
     const addedAt = task.addedAt
     const prev = this.statuses.get(key) || this.statuses.get(hash)
+    const savedSelection = task.selectFile || this.selectedIndexesFromFiles(prev?.files)
     // 失败回滚快照：重下前的任务字段 + 状态（含原 files）。连续点击重下时沿用最早那份快照，
     // 避免把过渡态当成原始状态存下来、失败后回滚成空文件列表
     const snapshot: RedownloadSnapshot = this.redownloadRollbacks.get(key) || {
@@ -1159,6 +1442,10 @@ class TorrentEngine {
     }
     const dir = this.dataDir || this.effectiveDownloadDir()
     this.retryCounts.delete(key)
+    const pendingTimer = this.retryTimers.get(key) || this.retryTimers.get(hash)
+    if (pendingTimer) { clearTimeout(pendingTimer); this.retryTimers.delete(key); this.retryTimers.delete(hash) }
+    this.pendingBtRestore.delete(hash)
+    if (type === 'bt' && hash) this.pendingIntegrity.add(hash)
     let restored: TorrentStatus
     if (type === 'video') {
       // 视频任务：原任务已存 name/client/noCookies，直接重置成过渡态并起 yt-dlp（参考 addVideo），
@@ -1191,7 +1478,7 @@ class TorrentEngine {
         throw error
       }
     }
-    // addXxx 会重建任务条目：恢复原来的 name 与 addedAt（以及任务键变化时清掉旧条目）
+    // addXxx 会重建任务条目：恢复原来的 name、addedAt、selectFile（以及任务键变化时清掉旧条目）
     if (restored.infoHash !== key && restored.infoHash !== hash) {
       this.taskSources.delete(key)
       this.taskSources.delete(hash)
@@ -1200,9 +1487,18 @@ class TorrentEngine {
     if (entry) {
       if (name) entry.name = name
       if (addedAt !== undefined) entry.addedAt = addedAt
+      if (type === 'bt' && savedSelection) entry.selectFile = savedSelection
     }
     if (name) { this.taskNames.set(restored.infoHash, name); restored.name = name }
     if (addedAt !== undefined) restored.addedAt = addedAt
+    // BT 重下：恢复原选择并在元数据/文件列表就绪后自动继续下载（不再停在默认全选的暂停态）
+    if (type === 'bt') {
+      const restoredKey = restored.infoHash.toLowerCase()
+      this.pendingBtRestore.set(restoredKey, { selectFile: savedSelection, autoStart: true })
+      await this.applyPendingBtRestore(restoredKey).catch((error) => logger.warn('stream', `restore after redownload failed: ${getErrorMessage(error)}`))
+      const latest = this.statuses.get(restoredKey) || this.statuses.get(restored.infoHash)
+      if (latest) restored = { ...this.toTorrentStatus(restored.infoHash, latest), name: name || restored.name, addedAt: addedAt ?? restored.addedAt }
+    }
     this.persistTasks()
     return restored
   }
@@ -1259,7 +1555,7 @@ class TorrentEngine {
       if (task.source.trim() === value) return true
       if (hash && infoHashFromMagnet(task.source) === hash) return true
     }
-    return [...this.statuses.keys()].some((key) => key === hash)
+    return [...this.statuses.keys()].some((key) => key === hash || key.toLowerCase() === hash)
   }
 
   // 任务清单导出：只含「怎么再下一次」的信息，不含文件内容
@@ -1295,11 +1591,12 @@ class TorrentEngine {
 
   private emitCompat(payload: CompatProgressEvent) { this.compatListener?.(payload) }
 
-  // 完成后的动作需要「还有多少任务在下载」（做种中的不算）与「完成的文件在哪」
+  // 完成后的动作需要「还有多少任务在下载」（做种中的不算）与「完成的文件在哪」。
+  // 直接按 aria2 状态映射（mapAriaState），不再为每个任务构造完整 TorrentStatus（含 files/magnetURI）
   pendingCount() {
     let count = 0
-    for (const [hash, status] of this.statuses) {
-      const state = this.toTorrentStatus(hash, status).status
+    for (const [, status] of this.statuses) {
+      const state = mapAriaState({ status: status.status, seeder: status.seeder, isMetadata: this.metadataGids.has(status.gid) })
       if (state === 'downloading' || state === 'connecting' || state === 'parsing') count++
     }
     return count
@@ -1517,14 +1814,18 @@ class TorrentEngine {
   }
 
   async pauseTorrent(infoHash: string) {
-    const status = await this.findStatus(infoHash)
-    if (this.taskSources.get(status.gid)?.type === 'video' || this.taskSources.get(infoHash.toLowerCase())?.type === 'video') return this.pauseVideo(infoHash.toLowerCase())
-    await this.rpc('pause', [status.gid]); await this.refreshGid(status.gid, infoHash)
+    return this.serializeTask(infoHash, async () => {
+      const status = await this.findStatus(infoHash)
+      if (this.taskSources.get(status.gid)?.type === 'video' || this.taskSources.get(infoHash.toLowerCase())?.type === 'video') return this.pauseVideo(infoHash.toLowerCase())
+      await this.rpc('pause', [status.gid]); await this.refreshGid(status.gid, infoHash)
+    })
   }
   async resumeTorrent(infoHash: string) {
-    const status = await this.findStatus(infoHash)
-    if (this.taskSources.get(status.gid)?.type === 'video' || this.taskSources.get(infoHash.toLowerCase())?.type === 'video') return this.resumeVideo(infoHash.toLowerCase())
-    await this.rpc('unpause', [status.gid]); await this.refreshGid(status.gid, infoHash)
+    return this.serializeTask(infoHash, async () => {
+      const status = await this.findStatus(infoHash)
+      if (this.taskSources.get(status.gid)?.type === 'video' || this.taskSources.get(infoHash.toLowerCase())?.type === 'video') return this.resumeVideo(infoHash.toLowerCase())
+      await this.rpc('unpause', [status.gid]); await this.refreshGid(status.gid, infoHash)
+    })
   }
   async removeTorrent(infoHash: string, destroy = false) {
     const task = this.taskSources.get(infoHash.toLowerCase()) || this.taskSources.get(infoHash)
@@ -1650,7 +1951,12 @@ class TorrentEngine {
     if (this.refreshing) return
     this.refreshing = true
     try {
-      const active = await this.rpc<AriaStatus[]>('tellActive', []).catch(() => null)
+      const tick = ++this.pollTick
+      // 每 5 拍（约 5 秒）拉一次完整字段（files/bittorrent）与 stopped 历史；其余拍只拉关键标量，
+      // 并合并到上一次的完整状态上（见 mergePolledStatus），避免每秒重复传输上千文件/17 个 tracker。
+      const full = tick % 5 === 0
+      const keys = full ? ARIA_FULL_KEYS : ARIA_FAST_KEYS
+      const active = await this.rpc<AriaStatus[]>('tellActive', [keys]).catch(() => null)
       // RPC 无响应计数：进程活着但事件循环卡死（CLOSE_WAIT 堆积）时，连续失败约 10 秒强制重启；
       // exit handler 会自动 respawn 并恢复任务
       if (active === null) {
@@ -1663,12 +1969,25 @@ class TorrentEngine {
         return
       }
       this.rpcFailCount = 0
-      const waiting = await this.rpc<AriaStatus[]>('tellWaiting', [0, 1000]).catch(() => [])
-      const stopped = await this.rpc<AriaStatus[]>('tellStopped', [0, 1000]).catch(() => [])
+      const waiting = await this.rpc<AriaStatus[]>('tellWaiting', [0, 1000, keys]).catch(() => [])
+      const stopped = full ? await this.rpc<AriaStatus[]>('tellStopped', [0, 1000, ARIA_FULL_KEYS]).catch(() => []) : []
       // 队列位置：tellWaiting 的返回顺序就是排队位次（aria2 不直接返回 position 字段）
       this.queuePositions.clear()
       waiting.forEach((item, index) => this.queuePositions.set(item.gid, index))
-      for (const status of [...active, ...waiting, ...stopped]) {
+      const prevByGid = new Map<string, AriaStatus>()
+      for (const [, item] of this.statuses) prevByGid.set(item.gid, item)
+      let polled = [...active, ...waiting, ...stopped]
+      // 新出现的 gid（如磁力元数据完成后接管的子任务）：立即补一次完整 tellStatus，文件列表无需等下一个完整拍
+      if (!full) {
+        const newGids = [...new Set(polled.map((item) => item.gid).filter((gid) => !prevByGid.has(gid)))].slice(0, 20)
+        if (newGids.length) {
+          const detailed = await Promise.all(newGids.map((gid) => this.rpc<AriaStatus>('tellStatus', [gid, ARIA_FULL_KEYS]).catch(() => null)))
+          const byGid = new Map(detailed.filter((item): item is AriaStatus => !!item).map((item) => [item.gid, item]))
+          polled = polled.map((item) => byGid.get(item.gid) || item)
+        }
+      }
+      for (const rawStatus of polled) {
+        const status = mergePolledStatus(prevByGid.get(rawStatus.gid), rawStatus)
         // aria2 的 tellStatus 不返回 infoHash：磁力任务的哈希来自 URI，后续任务从父任务的 followedBy 反查
         let hash = status.bittorrent?.infoHash?.toLowerCase() || this.gidHashes.get(status.gid)
         if (!hash && status.belongsTo) hash = this.gidHashes.get(status.belongsTo)
@@ -1681,7 +2000,6 @@ class TorrentEngine {
           continue
         }
         if (status.status === 'error') this.metadataGids.delete(status.gid)
-        // 批量结果已含全部字段，直接落库，避免对每个任务再发一次 tellStatus
         this.applyStatus(hash, status)
       }
       // 清理幽灵拷贝：任务迁移到 hash key 后遗留的旧 gid key 条目
@@ -1717,8 +2035,10 @@ class TorrentEngine {
     }
     // 失败自动重试（A8）：仅在错误边沿触发一次，退避后按原来源重新入队
     if (status.status === 'error' && (!prev || prev.status !== 'error')) this.scheduleAutoRetry(hash)
+    // 重试/重下/恢复后待恢复的 BT 选择：元数据/文件列表一到就恢复（磁力异步到达的路径）
+    if (this.pendingBtRestore.has(hash.toLowerCase()) && !this.pendingRestoreRunning.has(hash.toLowerCase())) void this.applyPendingBtRestore(hash)
     // 内容没有变化时不触发推送，避免渲染层每秒整体重渲染
-    if (prev && JSON.stringify(prev) === JSON.stringify(status)) return
+    if (sameAriaStatus(prev, status)) return
     const listener = this.callbacks.get(hash) || this.callbacks.get(hash.toLowerCase()) || this.globalListener
     if (listener) listener(this.toTorrentStatus(hash, status))
   }
@@ -1732,25 +2052,63 @@ class TorrentEngine {
     const key = hash.toLowerCase()
     if (!this.autoRetry || this.maxRetries <= 0) return
     if (!this.taskSources.has(key) && !this.taskSources.has(hash)) return
-    const attempt = (this.retryCounts.get(key) || 0) + 1
-    const delay = retryDelayMs(attempt, this.maxRetries)
-    if (delay === null) {
+    // 已有定时器时不重复自增计数（旧实现会先把 attempt 写高再返回）
+    if (this.retryTimers.has(key)) return
+    const next = nextRetryAttempt(this.retryCounts.get(key), this.maxRetries)
+    if (!next) {
       logger.error('tasks', `${hash} 重试 ${this.maxRetries} 次仍失败，停止自动重试`)
       return
     }
-    this.retryCounts.set(key, attempt)
-    if (this.retryTimers.has(key)) return
-    logger.info('tasks', `${hash} 出错，${Math.round(delay / 1000)} 秒后自动重试（第 ${attempt}/${this.maxRetries} 次）`)
+    this.retryCounts.set(key, next.attempt)
+    logger.info('tasks', `${hash} 出错，${Math.round(next.delay / 1000)} 秒后自动重试（第 ${next.attempt}/${this.maxRetries} 次）`)
     const timer = setTimeout(() => {
       this.retryTimers.delete(key)
       if (this.destroying) return
       void this.retryTorrent(key).catch((error) => logger.error('tasks', `auto retry failed for ${hash}: ${getErrorMessage(error)}`))
-    }, delay)
+    }, next.delay)
     this.retryTimers.set(key, timer)
   }
 
-  private async refreshGid(gid: string, hash: string, callback?: (status: TorrentStatus) => void): Promise<AriaStatus> { const status = await this.rpc<AriaStatus>('tellStatus', [gid, ['gid', 'status', 'bitfield', 'totalLength', 'completedLength', 'downloadSpeed', 'uploadSpeed', 'connections', 'dir', 'bittorrent', 'followedBy', 'belongsTo', 'files']]); this.gidHashes.set(gid, hash); if (callback) this.callbacks.set(hash, callback); this.applyStatus(hash, status); return status }
+  private async refreshGid(gid: string, hash: string, callback?: (status: TorrentStatus) => void): Promise<AriaStatus> { const status = await this.rpc<AriaStatus>('tellStatus', [gid, ARIA_FULL_KEYS]); this.gidHashes.set(gid, hash); if (callback) this.callbacks.set(hash, callback); this.applyStatus(hash, status); return status }
   private async findStatus(infoHash: string) { const hash = infoHash.toLowerCase(); const existing = this.statuses.get(hash); if (existing) return existing; await this.refreshStatuses(); const found = this.statuses.get(hash); if (!found) throw new Error('下载任务不存在'); return found }
+  // 就绪判定（B2）：用已存在的 probeRanges（头 1MB + 自适应尾部）和续播点窗口一起判，
+  // 不再只看 bytes=0-0（尾部 moov 未下载 / 续播位置未下载会被误报成「格式不支持」）。
+  async streamReady(infoHash: string, filePath: string, startOffset = 0): Promise<StreamReadyInfo> {
+    const hash = infoHash.toLowerCase()
+    const status = this.statuses.get(hash) || this.statuses.get(infoHash)
+    const file = status?.files?.find((item) => item.path === filePath || basename(item.path) === filePath)
+    if (!status || !file) throw new Error('媒体文件尚未准备完成')
+    const fileLength = toNumber(file.length)
+    const fileCompleted = toNumber(file.completedLength)
+    const bitfield = status.bitfield || ''
+    const pieceLength = bitfield ? pieceLengthFromBitfield(bitfield, toNumber(status.totalLength)) : 0
+    const totalPieces = pieceLength > 0 ? Math.ceil(toNumber(status.totalLength) / pieceLength) : 0
+    const downloadedPieces = bitfield ? countPieces(bitfield) : 0
+    // 非 BT（直链/视频站点）：没有 bitfield，以磁盘上文件是否已出现为准（yt-dlp 首帧前路径尚不存在）
+    if (!bitfield) {
+      let hasData = false
+      try { const stat = statSync(resolve(file.path)); hasData = stat.isFile() && stat.size > 0 } catch { /* 文件尚未落盘 */ }
+      if (!hasData) return { ready: false, complete: false, fileLength, fileCompleted, downloadedPieces, totalPieces, missing: [{ start: 0, end: Math.max(0, fileLength - 1) }] }
+      return { ready: true, complete: fileLength > 0 && fileCompleted >= fileLength, fileLength, fileCompleted, downloadedPieces, totalPieces, missing: [] }
+    }
+    // 无法判断分片长度 / 已下满：直接就绪
+    if (!pieceLength || fileLength <= 0 || fileCompleted >= fileLength) {
+      return { ready: true, complete: true, fileLength, fileCompleted, downloadedPieces, totalPieces, missing: [] }
+    }
+    const files = status.files || []
+    const fileOffset = files.filter((item) => Number(item.index) < Number(file.index)).reduce((sum, item) => sum + toNumber(item.length), 0)
+    const info = { pieceLength, fileOffset, fileLength }
+    const ranges = probeRanges(fileLength, tailPriorityBytes(fileLength, file.path))
+    // 续播：把目标位置附近的预读窗口也纳入就绪判定
+    const offset = Number.isFinite(startOffset) ? Math.max(0, Math.floor(startOffset)) : 0
+    if (offset > 0 && offset < fileLength) {
+      ranges.push({ start: offset, end: Math.min(fileLength - 1, offset + DEFAULT_READ_WINDOW - 1) })
+    }
+    const missing = ranges.filter((range) => range.end >= range.start && !isRangeDownloaded(bitfield, { ...info, rangeStart: range.start, rangeEnd: range.end }))
+    const complete = isRangeDownloaded(bitfield, { ...info, rangeStart: 0, rangeEnd: fileLength - 1 })
+    return { ready: missing.length === 0, complete, fileLength, fileCompleted, downloadedPieces, totalPieces, missing }
+  }
+
   private toTorrentStatus(hash: string, status: AriaStatus): TorrentStatus {
     const task = this.taskSources.get(hash) || this.taskSources.get(hash.toLowerCase())
     const type: TaskProtocol = task?.type || 'bt'
@@ -1767,8 +2125,19 @@ class TorrentEngine {
       storedName: this.taskNames.get(hash) || this.taskNames.get(hash.toLowerCase()) || status.info,
       hash
     })
-    // 磁力链接只对 BT 任务有意义：直链任务的 key 是 sha1(url)，不是 btih 哈希
-    const magnetURI = type === 'bt' ? buildMagnetURI(hash, name, trackerList(this.trackerOverride).split(',')) : ''
+    // 磁力链接只对 BT 任务有意义：直链任务的 key 是 sha1(url)，不是 btih 哈希；
+    // 按 (hash,name) 记忆化，避免每秒为每个任务重建含全部 tracker 的长字符串
+    let magnetURI = ''
+    if (type === 'bt') {
+      const cacheKey = `${hash}\u0000${name}`
+      const cached = this.magnetCache.get(cacheKey)
+      if (cached !== undefined) magnetURI = cached
+      else {
+        magnetURI = buildMagnetURI(hash, name, this.trackers())
+        if (this.magnetCache.size > 500) this.magnetCache.clear()
+        this.magnetCache.set(cacheKey, magnetURI)
+      }
+    }
     // 做种中（aria2 seeder=true 时状态仍是 active）：展示为「已完成」，否则会一直挂在「进行中」
     const state = mapAriaState({ status: status.status, seeder: status.seeder, isMetadata: this.metadataGids.has(status.gid) })
     return { infoHash: hash, name, magnetURI, progress: computeProgress(downloaded, totalSize), downloadSpeed, uploadSpeed: toNumber(status.uploadSpeed), downloaded, totalSize, numPeers: toNumber(status.connections), timeRemaining: computeTimeRemaining(downloaded, totalSize, downloadSpeed), status: state, uploaded: toNumber(status.uploadLength), saveDir: status.dir || '', type, sourceUrl: type === 'bt' ? undefined : task?.source, error: status.errorMessage || (state === 'error' ? '任务出错' : undefined), queuePosition: this.queuePositions.get(status.gid), addedAt: task?.addedAt, done: task?.done, files }
@@ -1821,6 +2190,12 @@ class TorrentEngine {
       response.end('Piece not ready')
       return
     }
+    // 开放式/整文件请求只放行连续的已下载窗口，回一个更短的 206（Chromium 会继续请求下一段）；
+    // 避免只检查头部 512 片就把后面的稀疏空洞当已就绪流出去（B4）
+    if (availability.clamp) {
+      this.serveFileRange(request, response, path, cors, availability.clamp)
+      return
+    }
     this.serveFileRange(request, response, path, cors)
   }
 
@@ -1831,6 +2206,7 @@ class TorrentEngine {
     fileOffset: number
     downloadedPieces: number
     totalPieces: number
+    clamp?: { start: number; end: number }
   } {
     const unknown = { ready: true, pieceLength: 0, fileOffset: 0, downloadedPieces: 0, totalPieces: 0 }
     const bitfield = status.bitfield
@@ -1844,11 +2220,12 @@ class TorrentEngine {
       .reduce((sum, item) => sum + toNumber(item.length), 0)
     const fileLength = toNumber(file.length)
     const range = parseByteRange(rangeHeader, fileLength)
-    const totalPieces = bitfield.length * 4
+    const totalPieces = pieceLength > 0 ? Math.ceil(toNumber(status.totalLength) / pieceLength) : bitfield.length * 4
     const downloadedPieces = countPieces(bitfield)
     if (range.kind === 'empty' || range.kind === 'invalid') return { ...unknown, ready: true, pieceLength, fileOffset, downloadedPieces, totalPieces }
-    const ready = isRangeDownloaded(bitfield, { pieceLength, fileOffset, fileLength, rangeStart: range.start, rangeEnd: range.end })
-    return { ready, pieceLength, fileOffset, downloadedPieces, totalPieces }
+    const window = readyRangeWindow(bitfield, { pieceLength, fileOffset, fileLength, rangeStart: range.start, rangeEnd: range.end }, RANGE_CHECK_WINDOW_BYTES)
+    if (!window.ready) return { ready: false, pieceLength, fileOffset, downloadedPieces, totalPieces }
+    return { ready: true, pieceLength, fileOffset, downloadedPieces, totalPieces, ...(window.end < range.end ? { clamp: { start: range.start, end: window.end } } : {}) }
   }
 
   // 字幕：srt 转 vtt 后整段返回（体积小，不做 Range）
@@ -1958,10 +2335,12 @@ class TorrentEngine {
     })
     client.end()
   }
-  private serveFileRange(request: IncomingMessage, response: ServerResponse, path: string, cors: Record<string, string>) {
+  private serveFileRange(request: IncomingMessage, response: ServerResponse, path: string, cors: Record<string, string>, clamp?: { start: number; end: number }) {
     let size: number
     try { size = statSync(path).size } catch { response.writeHead(404, cors); response.end('File not ready'); return }
-    const result = buildRangeResponse(parseByteRange(request.headers.range, size), size, path, cors)
+    // clamp：只回连续的已下载窗口时，用显式 partial 区间构造 206 Content-Range
+    const range = clamp ? { kind: 'partial' as const, start: clamp.start, end: clamp.end } : parseByteRange(request.headers.range, size)
+    const result = buildRangeResponse(range, size, path, cors)
     response.writeHead(result.status, result.headers)
     if (!result.body) { response.end(); return }
     const stream = createReadStream(path, { start: result.body.start, end: result.body.end })
@@ -2002,4 +2381,4 @@ class TorrentEngine {
   }
 }
 export const torrentEngine = new TorrentEngine()
-export { buildMagnetURI, getFileType, infoHashFromMagnet, isUnderRoot, parseMetalink, srtToVtt, stableKey, torrentInfoHash, trackerList, companionSubtitleIndexes, mergeSelectFileIndexes }
+export { base32ToHex, buildMagnetURI, getFileType, infoHashFromMagnet, isUnderRoot, isV2OnlyMagnet, parseMetalink, srtToVtt, stableKey, torrentInfoHash, trackerList, companionSubtitleIndexes, mergeSelectFileIndexes }

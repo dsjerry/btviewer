@@ -22,6 +22,7 @@ export interface DiagnosticInput {
     seedMode?: string
     listenPort?: string
     streamPriority?: boolean
+    verifyOnStart?: boolean
     autoRetry?: boolean
   }
   network: EngineNetworkStatus | null
@@ -88,6 +89,7 @@ export function buildDiagnostics(input: DiagnosticInput): string {
     line('自定义 Tracker', trackerCount ? `${trackerCount} 个` : '内置公共 Tracker'),
     line('做种策略', settings.seedMode === 'ratio' ? '按分享率' : settings.seedMode === 'time' ? '按时长' : '下完即停'),
     line('边下边播优化', settings.streamPriority === false ? '关' : '开'),
+    line('启动时校验数据', settings.verifyOnStart === true ? '开' : '关'),
     line('失败自动重试', settings.autoRetry === false ? '关' : '开'),
     line('yt-dlp 路径', hide(settings.ytdlpPath || 'PATH 中的 yt-dlp')),
     line('Cookies 浏览器', settings.ytdlpBrowser || '不使用'),

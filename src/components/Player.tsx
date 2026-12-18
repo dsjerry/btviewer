@@ -10,6 +10,7 @@ import { pickAutoSubtitle, rankSubtitles, subtitleLanguage, type SubtitleCandida
 import { formatMark, parseMarksStore, skipDecision, updateMarksStore } from '../services/player-extras'
 import { spriteCell } from '../services/sprite-preview'
 import { cleanSubtitleQuery } from '../services/subtitle-query'
+import { formatSize } from '../services/task-meta'
 import { MediaInfoDetails } from './MediaInfoPanel'
 import { formatDuration, formatResolution, MEDIA_INFO_UNKNOWN } from '../services/media-info'
 import { SUBTITLE_ERROR } from '../services/subtitle-errors'
@@ -20,7 +21,7 @@ import { seriesKey } from '../services/episode'
 import { byteOffsetFor } from '../../electron/engine/stream-priority'
 import type { GestureAction } from '../services/gesture'
 import { setPeopleAnalysisPaused } from '../services/people-runtime'
-import type { CompatAudioTrack, MediaInfo, PlaylistEntry, SkipMarks, SpriteMeta, SubtitleCandidate as OnlineSubtitleCandidate, TorrentFileInfo } from '../types'
+import type { CompatAudioTrack, MediaInfo, PlaylistEntry, SkipMarks, SpriteMeta, StreamReadyInfo, SubtitleCandidate as OnlineSubtitleCandidate, TorrentFileInfo } from '../types'
 
 type VjsPlayer = ReturnType<typeof videojs>
 // video.js 的 d.ts 不完整：漏掉了 .track（运行时存在）以及 TextTrack 的 mode/label，这里补齐类型
@@ -170,6 +171,8 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
   const [playerReady, setPlayerReady] = useState(0)
   const [loading, setLoading] = useState(true)
   const [statusText, setStatusText] = useState(t('player.preparing'))
+  // 等待起播超过一定时间后给出兼容播放 / 返回媒体库出口（B6）
+  const [waitingLong, setWaitingLong] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [resumeNotice, setResumeNotice] = useState<string | null>(null)
   const [subtitleItems, setSubtitleItems] = useState<Array<LocalSubtitleCandidate & { url: string }>>([])
@@ -756,16 +759,14 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       void ipc.setProgress(infoHash, file.path, position, duration)
     }
 
-    // 边下边播：把「即将播放的位置」告诉下载引擎做分片优先，减少起播/拖动等待。
-    // 未下载完才有意义（文件已完整时跳过，避免无用的 RPC 与日志）；失败静默，只影响速度不影响播放。
-    let lastPrioritizeAt = 0
-    const prioritizeStream = (position: number, duration: number) => {
-      const current = fileRef.current
-      if (!current || !current.size || current.completed >= current.size) return
-      const now = Date.now()
-      if (now - lastPrioritizeAt < 4000) return
-      lastPrioritizeAt = now
-      void ipc.prioritizeStream(infoHash, byteOffsetFor(position, duration, current.size)).catch(() => undefined)
+    // 就绪进度文案（B6）：显示已下载百分比与缺失字节，等待久了附带说明
+    const readinessText = (info: StreamReadyInfo, waitedMs: number) => {
+      const percent = info.fileLength > 0
+        ? Math.min(100, Math.round((info.fileCompleted / info.fileLength) * 100))
+        : info.totalPieces > 0 ? Math.round((info.downloadedPieces / info.totalPieces) * 100) : 0
+      const missingBytes = info.complete ? 0 : info.missing.reduce((sum, range) => sum + Math.max(0, range.end - range.start + 1), 0)
+      const progressText = t('player.waitingProgress', { percent, missing: formatSize(missingBytes) })
+      return waitedMs >= 8000 ? `${progressText} · ${t('player.waitingDataLong', { seconds: Math.floor(waitedMs / 1000) })}` : progressText
     }
 
     const attach = (streamUrl: string) => {
@@ -875,6 +876,7 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
         if (!active || recovering) return
         recovering = true
         void (async () => {
+          let shouldReload = false
           try {
             // 远端在线播放没有「等数据落盘」的概念：出错即给准确文案（分片过期 / 编码不支持 / 源站拦截），
             // 不能套用下载任务的「探测到 ready → 编码不支持」判定——清单 URL 恒为 200，分片错误会被误判
@@ -885,26 +887,49 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
               setError(t(state === 'ready' ? 'player.remotePlaybackError' : 'player.remoteStreamError'))
               return
             }
-            const deadline = Date.now() + 300_000
-            while (active && Date.now() < deadline) {
-              const state = await probeStream(streamUrl, controller.signal)
+            // 下载任务：用主进程 streamReady（头/尾/续播窗口）判定，不再拿 bytes=0-0 当解码失败依据
+            if (!file.localPath) {
+              const currentFile = fileRef.current
+              const duration = player.isDisposed() ? 0 : player.duration() ?? 0
+              const readReady = async () => {
+                const offset = byteOffsetFor(player.isDisposed() ? 0 : player.currentTime() ?? 0, duration, currentFile.size || 0)
+                const result = await ipc.streamReady(infoHash, currentFile.path, offset).catch(() => null)
+                return result?.success && result.data ? result.data : null
+              }
+              const initial = await readReady()
               if (!active) return
-              // 数据已就绪却仍然报错：这次真的是解码问题，交给兼容播放
-              if (state === 'ready') {
+              // 错误发生时请求区间已就绪（头/尾/续播窗口 + 当前位置都已下载）：是真的解码问题
+              if (initial?.ready) {
                 setLoading(false)
                 setError(t('player.unsupportedCodec'))
                 return
               }
-              if (state === 'failed') { setLoading(false); setError(t('player.streamError')); return }
-              setStatusText(WAITING_TEXT)
-              setLoading(true)
-              await new Promise((resolve) => setTimeout(resolve, 3000))
+              const deadline = Date.now() + 300_000
+              while (active && Date.now() < deadline) {
+                setStatusText(WAITING_TEXT)
+                setLoading(true)
+                await new Promise((resolve) => setTimeout(resolve, 3000))
+                if (!active) return
+                const readiness = await readReady()
+                if (!active) return
+                if (!readiness) continue
+                setStatusText(readinessText(readiness, 0))
+                if (readiness.ready) { shouldReload = true; break }
+              }
+              if (shouldReload) return
+              if (active) { setLoading(false); setError(t('player.waitTimeout')) }
+              return
             }
-            if (active) { setLoading(false); setError(t('player.waitTimeout')) }
+            // 本地媒体总在磁盘上：出错即容器/编码不支持
+            const state = await probeStream(streamUrl, controller.signal)
+            if (!active) return
+            setLoading(false)
+            setError(t(state === 'ready' ? 'player.unsupportedCodec' : 'player.streamError'))
           } finally {
             recovering = false
-            // 数据到位后重新挂载：此时才真正尝试解码
-            if (active && !player.isDisposed()) {
+            // 只有「等到数据就绪」才重新挂载重试；已经 setError 时不再 reload（避免反复触发 error）
+            if (shouldReload && active && !player.isDisposed()) {
+              setLoading(false)
               player.src(source)
               player.load()
             }
@@ -929,8 +954,8 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
         else player.currentTime(Math.max(0, decision.target - 0.5))
       })
       player.on('pause', saveProgress)
-      // 拖动/跳转后立即请求优先下载目标位置（首次播放由 init 里的 head 优先覆盖）
-      player.on('seeked', () => { if (active) prioritizeStream(player.currentTime() ?? 0, player.duration() ?? 0) })
+      // 注意：不再在 seeked 时调用 prioritizeStream——aria2 对 ACTIVE 任务的 changeOption(bt-prioritize-piece)
+      // 会 pause+重启整个 BT 任务（叠加 check-integrity 即全量重哈希），净负面收益。
       player.one('loadedmetadata', () => {
         if (!active) return
         // 先恢复全局音量/倍速记忆，再处理续播定位
@@ -982,13 +1007,21 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
           streamUrl = file.localPath ? await ipc.getLocalMediaUrl(file.localPath) : await ipc.getStreamUrl(infoHash, file.path)
         }
         if (!active) return
-        // 播放前必须确保任务真的在下载：媒体库里的任务可能处于「未开始/已暂停」状态
-        // （磁力解析完默认 pause-metadata，用户没有点过下载），此时流服务只会一直 404。
-        if (!file.localPath && !file.remote) {
-          await ipc.resumeTorrent(infoHash).catch(() => undefined)
+        const isDownloadTask = !file.localPath && !file.remote
+        // 播放前必须确保任务真的在下载：媒体库里的任务可能处于「未开始/已暂停」状态。
+        // preparePlayback 一次原子完成「播放文件并入选择集（并集）+ 分片优先 + unpause」，
+        // 且任务仍处于 paused/waiting 时合并下发 changeOption，不会触发 BT 任务重启/重哈希。
+        // 续播位置对应的字节偏移：一并纳入 priority 与就绪判定（否则续播点未下载时会被误判成格式不支持）
+        let resumeOffset = 0
+        if (isDownloadTask) {
+          const saved = await ipc.getProgress(infoHash, file.path).catch(() => null)
+          if (saved && saved.duration > 0 && saved.position >= 5 && saved.position < saved.duration * 0.98) {
+            resumeOffset = byteOffsetFor(saved.position, saved.duration, fileRef.current.size || 0)
+          }
+          const prepared = await ipc.preparePlayback(infoHash, { filePath: file.path, offsetBytes: resumeOffset }).catch(() => null)
+          if (!active) return
+          if (prepared && !prepared.success) throw new Error(prepared.error || t('player.initFailed'))
         }
-        // 起播优先：先让引擎优先下载文件头尾（MP4 的 moov 可能在尾部），再等数据就绪
-        if (!file.remote) prioritizeStream(0, 0)
         if (file.remote) {
           // 远端源无需等待下载：单次探活（Range 0-0），失败给专属文案（源站校验 Referer / 链接过期）
           const state = await probeStream(streamUrl, controller.signal)
@@ -998,27 +1031,45 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
           attach(streamUrl)
           return
         }
-        // 边下边播：请求的字节还没下载时流服务返回 404，先等就绪再挂载（避免一次 404 就报错）。
-        // 文案要说清「这是边下边播」，否则用户会以为是单独的下载任务在卡着。
+        // 边下边播：用主进程 streamReady 判定头/尾（moov）/续播窗口是否就绪，并显示进度；
+        // 就绪后挂载播放器（避免一次 404 就报错，也避免尾部 moov 未下载时误判格式不支持）。
         let waitedMs = 0
-        let resumed = false
+        const deadline = Date.now() + 600_000
         for (;;) {
           if (!active) return
-          const state = await probeStream(streamUrl, controller.signal)
-          if (!active) return
-          if (state === 'ready') break
-          if (state === 'failed') { setLoading(false); setError(t('player.streamError')); return }
-          // 等了一段时间还是 404：每 10 秒重新确保任务在跑（可能是刚被暂停，或添加后没真正开始）
-          if (!file.localPath && waitedMs > 0 && waitedMs % 10000 === 0) {
-            await ipc.resumeTorrent(infoHash).catch(() => undefined)
-            resumed = true
+          if (isDownloadTask) {
+            const result = await ipc.streamReady(infoHash, file.path, resumeOffset).catch(() => null)
+            if (!active) return
+            if (result?.success && result.data) {
+              const readiness = result.data
+              if (readiness.ready) break
+              // 等了一段时间仍未就绪：每 10 秒重新确保任务在跑/选择与优先仍生效
+              if (waitedMs > 0 && waitedMs % 10000 === 0) await ipc.preparePlayback(infoHash, { filePath: file.path, offsetBytes: resumeOffset }).catch(() => null)
+              setStatusText(readinessText(readiness, waitedMs))
+            } else if (result && !result.success) {
+              setLoading(false); setError(result.error || t('player.streamError')); return
+            } else {
+              // IPC 异常时退回 HTTP 探活，不让临时故障卡住起播
+              const state = await probeStream(streamUrl, controller.signal)
+              if (!active) return
+              if (state === 'ready') break
+              if (state === 'failed') { setLoading(false); setError(t('player.streamError')); return }
+              setStatusText(waitedMs >= 8000 ? t('player.waitingDataLong', { seconds: Math.floor(waitedMs / 1000) }) : WAITING_TEXT)
+            }
+          } else {
+            const state = await probeStream(streamUrl, controller.signal)
+            if (!active) return
+            if (state === 'ready') break
+            if (state === 'failed') { setLoading(false); setError(t('player.streamError')); return }
+            setStatusText(waitedMs >= 8000 ? t('player.waitingDataLong', { seconds: Math.floor(waitedMs / 1000) }) : WAITING_TEXT)
           }
-          setStatusText(waitedMs >= 8000 ? t('player.waitingDataLong', { seconds: Math.floor(waitedMs / 1000) }) : WAITING_TEXT)
+          setWaitingLong(waitedMs >= 20000)
+          if (Date.now() > deadline) { setLoading(false); setError(t('player.waitTimeout')); return }
           waitedMs += 2000
           await new Promise((resolve) => setTimeout(resolve, 2000))
         }
-        if (resumed) prioritizeStream(0, 0)
         if (!active) return
+        setWaitingLong(false)
         setStatusText(t('player.preparing'))
         attach(streamUrl)
       } catch (reason) {
@@ -1490,6 +1541,6 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       <div className="subtitle-setting"><label>{t('player.background')}</label><input type="range" min={0} max={90} step={5} value={cueStyle.bg} onChange={(event) => updateCueStyle({ bg: Number(event.target.value) })} /><span>{cueStyle.bg}%</span></div>
     </>
   )}
-</div>}</header><input ref={subtitleInputRef} type="file" accept=".srt,.vtt,text/vtt" hidden onChange={(event) => { loadLocalSubtitle(event.target.files); event.target.value = '' }} /><div className="player-stage" style={{ '--cue-scale': cueStyle.scale, '--cue-bottom': `${cueStyle.bottom}%`, '--cue-bg': `rgba(0,0,0,${cueStyle.bg / 100})` } as React.CSSProperties}><div ref={containerRef} className="player-container" />{!loading && !error && <div className="player-side-tools"><button type="button" className="side-tool" onClick={() => void snapshot()} title={t('player.snapshotTitle')} aria-label={t('player.snapshotTitle')}><svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2c0-.66.54-1.2 1.2-1.2h1.9l1-1.5h4.8l1 1.5h1.9c.66 0 1.2.54 1.2 1.2v6.6a1.2 1.2 0 01-1.2 1.2H3.2A1.2 1.2 0 012 11.8z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /><circle cx="8" cy="8.4" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></button><button type="button" className={`side-tool ${recording ? 'is-recording' : ''}`} onClick={() => (recording ? stopRecording() : void startRecording())} title={recording ? t('player.recordStop') : t('player.recordStart')} aria-label={recording ? t('player.recordStop') : t('player.recordStart')}>{recording ? <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2" fill="currentColor" /></svg> : <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></svg>}</button></div>}{loading && compat.phase !== 'running' && compat.phase !== 'preparing' && <div className="player-overlay"><div className="loading-spinner" /><span>{statusText}</span></div>}{(compat.phase === 'preparing' || compat.phase === 'running') && <div className="player-overlay"><div className="loading-spinner" /><span>{compat.phase === 'preparing' ? t('player.compatPreparing') : t('player.compatRunning', { percent: compat.percent })}</span><small className="compat-reason">{compat.message}</small><button className="secondary-action" onClick={cancelCompatPlayback}>{t('player.cancel')}</button></div>}{error && compat.phase !== 'running' && compat.phase !== 'preparing' && <div className="player-overlay player-error"><span>{error}</span><div className="player-error-actions"><button className="secondary-action" onClick={() => void startCompatPlayback()}>{t('player.compatButton')}</button><button className="secondary-action" onClick={onBack}>{t('player.backToLibrary')}</button></div></div>}{compat.phase === 'error' && <div className="player-overlay player-error"><span>{compat.message}</span><div className="player-error-actions"><button className="secondary-action" onClick={() => setCompat((prev) => ({ ...prev, phase: 'idle' }))}>{t('player.close')}</button></div></div>}{!loading && !error && (resumeNotice || toast) && <div className="resume-toast">{toast || resumeNotice}</div>}{recording && <div className="record-badge"><span />REC {formatTime(recordSeconds)}</div>}</div></div>
+</div>}</header><input ref={subtitleInputRef} type="file" accept=".srt,.vtt,text/vtt" hidden onChange={(event) => { loadLocalSubtitle(event.target.files); event.target.value = '' }} /><div className="player-stage" style={{ '--cue-scale': cueStyle.scale, '--cue-bottom': `${cueStyle.bottom}%`, '--cue-bg': `rgba(0,0,0,${cueStyle.bg / 100})` } as React.CSSProperties}><div ref={containerRef} className="player-container" />{!loading && !error && <div className="player-side-tools"><button type="button" className="side-tool" onClick={() => void snapshot()} title={t('player.snapshotTitle')} aria-label={t('player.snapshotTitle')}><svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5.2c0-.66.54-1.2 1.2-1.2h1.9l1-1.5h4.8l1 1.5h1.9c.66 0 1.2.54 1.2 1.2v6.6a1.2 1.2 0 01-1.2 1.2H3.2A1.2 1.2 0 012 11.8z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /><circle cx="8" cy="8.4" r="2.3" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></button><button type="button" className={`side-tool ${recording ? 'is-recording' : ''}`} onClick={() => (recording ? stopRecording() : void startRecording())} title={recording ? t('player.recordStop') : t('player.recordStart')} aria-label={recording ? t('player.recordStop') : t('player.recordStart')}>{recording ? <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2" fill="currentColor" /></svg> : <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" strokeWidth="1.5" /><circle cx="8" cy="8" r="2.6" fill="currentColor" /></svg>}</button></div>}{loading && compat.phase !== 'running' && compat.phase !== 'preparing' && <div className="player-overlay"><div className="loading-spinner" /><span>{statusText}</span>{waitingLong && <div className="player-error-actions"><button className="secondary-action" onClick={() => void startCompatPlayback()}>{t('player.compatButton')}</button><button className="secondary-action" onClick={onBack}>{t('player.backToLibrary')}</button></div>}</div>}{(compat.phase === 'preparing' || compat.phase === 'running') && <div className="player-overlay"><div className="loading-spinner" /><span>{compat.phase === 'preparing' ? t('player.compatPreparing') : t('player.compatRunning', { percent: compat.percent })}</span><small className="compat-reason">{compat.message}</small><button className="secondary-action" onClick={cancelCompatPlayback}>{t('player.cancel')}</button></div>}{error && compat.phase !== 'running' && compat.phase !== 'preparing' && <div className="player-overlay player-error"><span>{error}</span><div className="player-error-actions"><button className="secondary-action" onClick={() => void startCompatPlayback()}>{t('player.compatButton')}</button><button className="secondary-action" onClick={onBack}>{t('player.backToLibrary')}</button></div></div>}{compat.phase === 'error' && <div className="player-overlay player-error"><span>{compat.message}</span><div className="player-error-actions"><button className="secondary-action" onClick={() => setCompat((prev) => ({ ...prev, phase: 'idle' }))}>{t('player.close')}</button></div></div>}{!loading && !error && (resumeNotice || toast) && <div className="resume-toast">{toast || resumeNotice}</div>}{recording && <div className="record-badge"><span />REC {formatTime(recordSeconds)}</div>}</div></div>
 }
 export default Player

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeProgress, computeTimeRemaining, isFinished, mapAriaState, retryDelayMs, selectFileIndexes } from '../electron/engine/aria-status'
+import { computeProgress, computeTimeRemaining, isFinished, mapAriaState, mergePolledStatus, nextRetryAttempt, retryDelayMs, sameAriaStatus, selectFileIndexes } from '../electron/engine/aria-status'
 
 describe('mapAriaState', () => {
   it('错误优先', () => {
@@ -71,6 +71,58 @@ describe('retryDelayMs', () => {
     expect(retryDelayMs(4, 3)).toBeNull()
     expect(retryDelayMs(0, 3)).toBeNull()
     expect(retryDelayMs(Number.NaN, 3)).toBeNull()
+  })
+})
+
+describe('nextRetryAttempt（自动重试计数不再被重置）', () => {
+  it('在已有计数上自增并给出退避时间', () => {
+    expect(nextRetryAttempt(undefined, 3)).toEqual({ attempt: 1, delay: 5000 })
+    expect(nextRetryAttempt(1, 3)).toEqual({ attempt: 2, delay: 10000 })
+    expect(nextRetryAttempt(2, 3)).toEqual({ attempt: 3, delay: 20000 })
+  })
+
+  it('超过上限返回 null（停止重试）', () => {
+    expect(nextRetryAttempt(3, 3)).toBeNull()
+    expect(nextRetryAttempt(9, 3)).toBeNull()
+  })
+
+  it('非法计数按 0 处理', () => {
+    expect(nextRetryAttempt(0, 3)).toEqual({ attempt: 1, delay: 5000 })
+    expect(nextRetryAttempt(-5, 3)).toEqual({ attempt: 1, delay: 5000 })
+  })
+})
+
+describe('mergePolledStatus / sameAriaStatus', () => {
+  const base = { gid: 'g1', status: 'active', totalLength: '100', completedLength: '50', downloadSpeed: '10', uploadSpeed: '0', connections: '2', dir: '/dl' }
+  const files = [{ index: '1', path: '/dl/a.mkv', length: '100', completedLength: '50', selected: 'true' }]
+
+  it('快速轮询缺 files/bittorrent 时沿用上一次的完整值', () => {
+    const prev = { ...base, files, bittorrent: { infoHash: 'abc', info: { name: 'Movie' } } }
+    const merged = mergePolledStatus(prev, { ...base, completedLength: '60' })
+    expect(merged.completedLength).toBe('60')
+    expect(merged.files).toBe(files)
+    expect(merged.bittorrent?.info?.name).toBe('Movie')
+  })
+
+  it('没有 prev 时原样返回', () => {
+    const next = { ...base, files }
+    expect(mergePolledStatus(undefined, next)).toBe(next)
+  })
+
+  it('相同状态返回 true，标量/文件进度变化返回 false', () => {
+    const prev = { ...base, files }
+    expect(sameAriaStatus(prev, { ...base, files: files.map((f) => ({ ...f })) })).toBe(true)
+    expect(sameAriaStatus(prev, { ...base, completedLength: '60', files })).toBe(false)
+    expect(sameAriaStatus(prev, { ...base, files: [{ ...files[0], completedLength: '51' }] })).toBe(false)
+    expect(sameAriaStatus(prev, { ...base, errorMessage: 'boom', files })).toBe(false)
+    expect(sameAriaStatus(undefined, prev)).toBe(false)
+  })
+
+  it('忽略 announceList 变化（展示无需重推）但感知名称/哈希变化', () => {
+    const prev = { ...base, bittorrent: { infoHash: 'abc', info: { name: 'A' } } }
+    expect(sameAriaStatus(prev, { ...base, bittorrent: { infoHash: 'abc', info: { name: 'A' } } })).toBe(true)
+    expect(sameAriaStatus(prev, { ...base, bittorrent: { infoHash: 'def', info: { name: 'A' } } })).toBe(false)
+    expect(sameAriaStatus(prev, { ...base, bittorrent: { infoHash: 'abc', info: { name: 'B' } } })).toBe(false)
   })
 })
 

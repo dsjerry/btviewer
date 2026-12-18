@@ -6,8 +6,20 @@
 // tail 固定覆盖文件末尾（MP4 的 moov atom 可能在尾部，缺了这段根本无法起播）。
 export const PRIORITIZE_HEAD_MIN = 2 * 1024 * 1024
 export const PRIORITIZE_HEAD_MAX = 64 * 1024 * 1024
+// tail 预算自适应：默认 4MB，随文件体积放大（MP4/MOV 的 moov 通常更大，给到 2 倍预算），封顶 32MB
 export const PRIORITIZE_TAIL = 4 * 1024 * 1024
+export const PRIORITIZE_TAIL_MAX = 32 * 1024 * 1024
 export const DEFAULT_READ_WINDOW = 8 * 1024 * 1024
+const MB = 1024 * 1024
+
+// 按文件大小/容器格式估算尾部优先预算：clamp(size/512, 4MB, 32MB)，mp4/m4v/mov 用 size/256
+export function tailPriorityBytes(fileSize?: number, filePath?: string): number {
+  if (!Number.isFinite(fileSize) || !fileSize || fileSize <= 0) return PRIORITIZE_TAIL
+  const isMp4Family = /\.(mp4|m4v|mov)$/i.test(filePath || '')
+  const scaled = fileSize / (isMp4Family ? 256 : 512)
+  const rounded = Math.ceil(scaled / MB) * MB
+  return Math.min(PRIORITIZE_TAIL_MAX, Math.max(PRIORITIZE_TAIL, rounded))
+}
 
 // aria2 选项里的容量写法（1024 进制）：512K / 4M
 export function ariaSize(bytes: number): string {
@@ -18,11 +30,13 @@ export function ariaSize(bytes: number): string {
 }
 
 // 播放位置（字节偏移）→ aria2 的 bt-prioritize-piece 取值
-export function prioritizePieceOption(offsetBytes = 0, windowBytes = DEFAULT_READ_WINDOW): string {
+// tailBytes 缺省为固定 4MB，调用方拿到文件大小后可传 tailPriorityBytes(size, path) 自适应
+export function prioritizePieceOption(offsetBytes = 0, windowBytes = DEFAULT_READ_WINDOW, tailBytes = PRIORITIZE_TAIL): string {
   const offset = Number.isFinite(offsetBytes) && offsetBytes > 0 ? offsetBytes : 0
   const window = Number.isFinite(windowBytes) && windowBytes > 0 ? windowBytes : DEFAULT_READ_WINDOW
+  const tail = Number.isFinite(tailBytes) && tailBytes > 0 ? tailBytes : PRIORITIZE_TAIL
   const head = Math.min(PRIORITIZE_HEAD_MAX, Math.max(PRIORITIZE_HEAD_MIN, offset + window))
-  return `head=${ariaSize(head)},tail=${ariaSize(PRIORITIZE_TAIL)}`
+  return `head=${ariaSize(head)},tail=${ariaSize(tail)}`
 }
 
 // 播放进度 → 已播放位置的字节偏移（duration 未知时按 0 处理，退化为「优先开头」）

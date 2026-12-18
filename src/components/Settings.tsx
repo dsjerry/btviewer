@@ -10,7 +10,7 @@ import { POST_ACTION_LABELS } from '../../electron/infra/post-action'
 import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, ThemeMode } from '../types'
 import { startPeopleAnalysis, stopPeopleAnalysis } from '../services/people-runtime'
 
-interface SettingsState { capabilities?: { closeToTray: boolean; launchOnStartup: boolean }; downloadDir: string; trackers: string; maxConcurrentDownloads: number; speedLimit: string; httpSplit: number; ytdlpPath: string; ytdlpBrowser: string; proxy: string; opensubtitlesApiKey: string; logDir: string; closeToTray?: boolean; launchOnStartup?: boolean; notifyOnComplete?: boolean; registerMagnet?: boolean; clipboardWatch?: boolean; gestureEnabled: boolean; peopleEnabled: boolean; postAction: PostAction; listenPort: string; enableDht: boolean; enablePex: boolean; enableLpd: boolean; btEncryption: 'auto' | 'require'; seedMode: 'off' | 'ratio' | 'time'; seedRatio: number; seedMinutes: number; streamPriority: boolean; autoRetry: boolean; maxRetries: number }
+interface SettingsState { capabilities?: { closeToTray: boolean; launchOnStartup: boolean }; downloadDir: string; trackers: string; maxConcurrentDownloads: number; speedLimit: string; httpSplit: number; ytdlpPath: string; ytdlpBrowser: string; proxy: string; opensubtitlesApiKey: string; logDir: string; closeToTray?: boolean; launchOnStartup?: boolean; notifyOnComplete?: boolean; registerMagnet?: boolean; clipboardWatch?: boolean; gestureEnabled: boolean; peopleEnabled: boolean; postAction: PostAction; listenPort: string; enableDht: boolean; enablePex: boolean; enableLpd: boolean; btEncryption: 'auto' | 'require'; seedMode: 'off' | 'ratio' | 'time'; seedRatio: number; seedMinutes: number; streamPriority: boolean; verifyOnStart: boolean; autoRetry: boolean; maxRetries: number }
 
 // 主进程返回的设置 → 组件状态（缺省值集中在一处，避免加载/保存两条路径漂移）
 function toState(data: AppSettings, fallback: { logDir: string }): SettingsState {
@@ -43,6 +43,7 @@ function toState(data: AppSettings, fallback: { logDir: string }): SettingsState
     seedRatio: Number.isFinite(data.seedRatio) ? Number(data.seedRatio) : 1,
     seedMinutes: Number.isFinite(data.seedMinutes) ? Number(data.seedMinutes) : 60,
     streamPriority: data.streamPriority !== false,
+    verifyOnStart: data.verifyOnStart === true,
     autoRetry: data.autoRetry !== false,
     maxRetries: Number.isFinite(data.maxRetries) ? Number(data.maxRetries) : 3
   }
@@ -291,7 +292,7 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
       const ok = await saveOption({
         trackers: '', proxy: '', speedLimit: '0', listenPort: '', httpSplit: 8, maxConcurrentDownloads: 5,
         enableDht: true, enablePex: true, enableLpd: true, btEncryption: 'auto',
-        seedMode: 'off', seedRatio: 1, seedMinutes: 60, streamPriority: true, autoRetry: true, maxRetries: 3
+        seedMode: 'off', seedRatio: 1, seedMinutes: 60, streamPriority: true, verifyOnStart: false, autoRetry: true, maxRetries: 3
       })
       if (ok) { setDraft({}); setFieldError({}); setNotice({ type: 'success', text: t('settings.resetDone') }); void refreshNetwork() }
     } finally { setResetting(false) }
@@ -623,6 +624,7 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
             )}
             <div className="settings-check-group">
               <label className="settings-check"><input type="checkbox" checked={state.streamPriority} onChange={(event) => void saveOption({ streamPriority: event.target.checked })} />{t('settings.streamPriority')}</label>
+              <label className="settings-check"><input type="checkbox" checked={state.verifyOnStart} onChange={(event) => void saveOption({ verifyOnStart: event.target.checked })} />{t('settings.verifyOnStart')}</label>
               <label className="settings-check"><input type="checkbox" checked={state.autoRetry} onChange={(event) => void saveOption({ autoRetry: event.target.checked })} />{t('settings.autoRetry')}</label>
             </div>
             {state.autoRetry && (

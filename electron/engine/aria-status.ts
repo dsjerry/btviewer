@@ -46,6 +46,83 @@ export function retryDelayMs(attempt: number, maxRetries: number): number | null
   return Math.min(120000, 5000 * 2 ** (attempt - 1))
 }
 
+// 下一次自动重试的决策（纯函数）：在已有计数基础上自增并算退避；超过上限返回 null。
+// 以前 retryTorrent 会顺手把 retryCounts 清掉，导致 attempt 永远从 1 开始（恒定 5s 无限重试），
+// 把这段规则抽出来便于单测覆盖「计数保留 / 上限停止」。
+export function nextRetryAttempt(current: number | undefined, maxRetries: number): { attempt: number; delay: number } | null {
+  const attempt = (Number.isFinite(current) && (current as number) > 0 ? Math.floor(current as number) : 0) + 1
+  const delay = retryDelayMs(attempt, maxRetries)
+  if (delay === null) return null
+  return { attempt, delay }
+}
+
+export interface AriaFileLike { index: string; path: string; length: string; completedLength: string; selected: string }
+export interface AriaStatusLike {
+  gid: string
+  status: string
+  bitfield?: string
+  totalLength: string
+  completedLength: string
+  downloadSpeed: string
+  uploadSpeed: string
+  uploadLength?: string
+  connections: string
+  dir: string
+  errorMessage?: string
+  errorCode?: string
+  seeder?: string
+  bittorrent?: { infoHash?: string; info?: { name?: string } }
+  info?: string
+  followedBy?: string[]
+  belongsTo?: string
+  files?: AriaFileLike[]
+}
+
+// 轮询时只抓关键字段（去掉 files/bittorrent），合并到上一次的完整状态上：
+// 新对象缺字段时沿用 prev 的对应值，避免列表页文件进度/任务名在快速轮询帧里被清空。
+export function mergePolledStatus<T extends AriaStatusLike>(prev: T | undefined, next: T): T {
+  if (!prev) return next
+  const merged = { ...next } as unknown as Record<string, unknown>
+  const source = prev as unknown as Record<string, unknown>
+  // 只回填「整块结构化字段」；errorMessage/errorCode/seeder 等可选状态字段保留本次轮询结果，
+  // 否则错误信息会粘在已经恢复正常的任务上
+  for (const key of ['files', 'bittorrent', 'bitfield', 'followedBy', 'belongsTo', 'dir', 'uploadLength', 'info']) {
+    if (merged[key] === undefined && source[key] !== undefined) merged[key] = source[key]
+  }
+  return merged as T
+}
+
+// 状态是否有界面可见变化（替代整体 JSON.stringify：避免每秒为所有任务的 files/bittorrent 分配大字符串）
+export function sameAriaStatus(prev: AriaStatusLike | undefined, next: AriaStatusLike): boolean {
+  if (!prev) return false
+  const scalarKeys: Array<keyof AriaStatusLike> = ['gid', 'status', 'totalLength', 'completedLength', 'downloadSpeed', 'uploadSpeed', 'uploadLength', 'connections', 'dir', 'errorMessage', 'errorCode', 'seeder', 'bitfield', 'info']
+  for (const key of scalarKeys) if (prev[key] !== next[key]) return false
+  const prevHash = prev.bittorrent?.infoHash
+  const nextHash = next.bittorrent?.infoHash
+  if (prevHash !== nextHash) return false
+  if (prev.bittorrent?.info?.name !== next.bittorrent?.info?.name) return false
+  const prevFollowed = prev.followedBy || []
+  const nextFollowed = next.followedBy || []
+  if (prevFollowed.length !== nextFollowed.length) return false
+  for (let i = 0; i < prevFollowed.length; i++) if (prevFollowed[i] !== nextFollowed[i]) return false
+  if ((prev.belongsTo || '') !== (next.belongsTo || '')) return false
+  if (!sameFiles(prev.files, next.files)) return false
+  return true
+}
+
+function sameFiles(prev: AriaFileLike[] | undefined, next: AriaFileLike[] | undefined): boolean {
+  if (prev === next) return true
+  const a = prev || []
+  const b = next || []
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]
+    const right = b[i]
+    if (left.index !== right.index || left.path !== right.path || left.length !== right.length || left.completedLength !== right.completedLength || left.selected !== right.selected) return false
+  }
+  return true
+}
+
 export interface SelectableFile {
   index: string
   path: string

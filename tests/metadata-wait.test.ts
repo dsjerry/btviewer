@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { METADATA_GIVE_UP_MS, METADATA_SLOW_AFTER_MS, decideMetadataPhase, type MetadataSnapshot } from '../electron/engine/metadata-wait'
+import { METADATA_GIVE_UP_MS, METADATA_SLOW_AFTER_MS, decideMetadataPhase, waitedSecondsFromAddedAt, type MetadataSnapshot } from '../electron/engine/metadata-wait'
 
 // 磁力元数据阶段的判定：以前 30 秒硬超时报「解析失败」，冷门种子被误判
 
@@ -49,5 +49,20 @@ describe('decideMetadataPhase', () => {
   it('阈值可注入，便于测试边界', () => {
     expect(decideMetadataPhase({ ...base, connections: 0 }, 1500, { slowAfterMs: 1000, giveUpAfterMs: 5000 }).phase).toBe('stalled')
     expect(decideMetadataPhase({ ...base, connections: 0 }, 6000, { slowAfterMs: 1000, giveUpAfterMs: 5000 }).done).toBe(true)
+  })
+})
+
+describe('waitedSecondsFromAddedAt（解析计时基于 addedAt）', () => {
+  it('按任务 addedAt 计算已等待秒数，切页/重挂载不重置', () => {
+    const addedAt = 1_000_000
+    expect(waitedSecondsFromAddedAt(addedAt, addedAt + 45_000)).toBe(45)
+    expect(waitedSecondsFromAddedAt(addedAt, addedAt + 121_900)).toBe(121)
+  })
+
+  it('缺失或非法 addedAt 返回 0，时间回拨不出现负数', () => {
+    expect(waitedSecondsFromAddedAt(undefined, 5000)).toBe(0)
+    expect(waitedSecondsFromAddedAt(0, 5000)).toBe(0)
+    expect(waitedSecondsFromAddedAt(Number.NaN, 5000)).toBe(0)
+    expect(waitedSecondsFromAddedAt(10_000, 5_000)).toBe(0)
   })
 })

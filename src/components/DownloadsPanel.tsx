@@ -2,6 +2,7 @@ import { sameTorrentStatus } from '../services/torrent-diff'
 import React, { memo, useCallback, useEffect, useState } from 'react'
 import { ipc } from '../services/ipc'
 import { statusLabel, typeLabel, taskType } from '../services/task-meta'
+import { waitedSecondsFromAddedAt } from '../../electron/engine/metadata-wait'
 import { t } from '../services/i18n'
 import { ConfirmDialog } from './ConfirmDialog'
 import { validateSizeLimit } from '../services/validate'
@@ -120,13 +121,16 @@ const TaskDetail: React.FC<DetailProps> = ({ torrent, busy, onAction }) => {
 // 解析中（拿 metadata）的卡片提示：冷门种子可能要几分钟，零 peer 时要告诉用户先确认资源本身
 const ParsingHint = memo<{ torrent: TorrentStatus }>(({ torrent }) => {
   const [seconds, setSeconds] = useState(0)
-  // 只在解析中计时；拿不到 peer 的常见原因是资源已死或运营商限制 BT 入站
+  // 只在解析中计时；从任务 addedAt 起算，切页/重挂载不会重置
+  // 拿不到 peer 的常见原因是资源已死或运营商限制 BT 入站
   useEffect(() => {
     if (torrent.status !== 'parsing') { setSeconds(0); return }
-    const started = Date.now()
-    const timer = window.setInterval(() => setSeconds(Math.round((Date.now() - started) / 1000)), 1000)
+    const addedAt = torrent.addedAt
+    const compute = () => setSeconds(waitedSecondsFromAddedAt(addedAt))
+    compute()
+    const timer = window.setInterval(compute, 1000)
     return () => window.clearInterval(timer)
-  }, [torrent.status, torrent.infoHash])
+  }, [torrent.status, torrent.infoHash, torrent.addedAt])
   const stalled = seconds >= 45 && torrent.numPeers === 0
   return (
     <p className={`parsing-hint ${stalled ? 'is-stalled' : ''}`}>

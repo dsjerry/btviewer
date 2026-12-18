@@ -37,6 +37,13 @@ export const METADATA_SLOW_AFTER_MS = 45_000
 // 上限：2 分钟。超过后不再阻塞添加流程，任务仍留在列表里继续尝试
 export const METADATA_GIVE_UP_MS = 120_000
 
+// 解析已等待秒数：基于任务持久化的 addedAt 计算，切页/重挂载后仍与真实等待时间一致
+// （旧实现从解析视图挂载那一刻从 0 开始数，冷门种子已等 2 分钟却显示「已等待 0 秒」）
+export function waitedSecondsFromAddedAt(addedAt: number | undefined, now = Date.now()): number {
+  if (!Number.isFinite(addedAt) || !addedAt || addedAt <= 0) return 0
+  return Math.max(0, Math.floor((now - addedAt) / 1000))
+}
+
 export function decideMetadataPhase(
   snapshot: MetadataSnapshot,
   elapsedMs: number,

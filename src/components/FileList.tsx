@@ -20,6 +20,8 @@ interface FileListProps {
   torrents: TorrentStatus[]
   onSelectTorrent: (torrent: TorrentStatus) => void
   onPlayFile: (file: TorrentFileInfo) => void
+  // 显式「仅下载此文件」：整体替换 select-file（区别于播放的并集语义）
+  onDownloadFile?: (file: TorrentFileInfo) => void
   // 媒体库列表页没有选中任务，续播需要显式带上任务
   onResumeTorrent: (torrent: TorrentStatus, file: TorrentFileInfo) => void
   onRemove: (torrent: TorrentStatus, destroy: boolean) => void
@@ -79,16 +81,16 @@ const InfoIcon: React.FC = () => (
   </svg>
 )
 
-interface FileRowProps { infoHash: string; file: TorrentFileInfo; onPlayFile: (file: TorrentFileInfo) => void; onShowInfo: (file: TorrentFileInfo) => void }
+interface FileRowProps { infoHash: string; file: TorrentFileInfo; onPlayFile: (file: TorrentFileInfo) => void; onDownloadFile?: (file: TorrentFileInfo) => void; onShowInfo: (file: TorrentFileInfo) => void }
 // 文件行 memo：状态每秒刷新会重建 files 数组，内容相同的行直接跳过重渲染
-const FileRow = memo<FileRowProps>(({ infoHash, file, onPlayFile, onShowInfo }) => {
+const FileRow = memo<FileRowProps>(({ infoHash, file, onPlayFile, onDownloadFile, onShowInfo }) => {
   const percent = file.size ? Math.min(100, Math.round((file.completed / file.size) * 100)) : 0
   const unselected = file.selected === false
   const playable = file.type === 'video' || file.type === 'audio'
-  return <div className={`file-item ${unselected ? 'is-unselected' : ''}`}><div className="file-name">{unselected && <span className="file-unselected-tag">{t('library.notSelected')}</span>}{parseEpisode(file.name) && <span className="file-episode" title="识别到的季集">{episodeLabel(parseEpisode(file.name))}</span>}{file.type === 'video' ? <VideoThumb infoHash={infoHash} file={file} className="file-icon video" fallback="▶" /> : <span className={`file-icon ${file.type}`}>{icons[file.type]}</span>}<strong title={file.name}>{file.name}</strong></div><span className="file-progress"><span className="bar"><span style={{ width: `${percent}%` }} /></span><small>{percent}%</small></span><span className="file-type">{fileTypeLabel(file.type)}</span><span className="file-size">{formatSize(file.size)}</span>{playable ? <span className="file-row-actions"><button className="play-button" onClick={() => onPlayFile(file)}>播放 <span>↗</span></button><button className="info-button" onClick={() => onShowInfo(file)} title={t('info.buttonTitle')} aria-label={t('info.buttonTitle')}><InfoIcon /></button></span> : <span />}</div>
-}, (a, b) => a.infoHash === b.infoHash && a.onPlayFile === b.onPlayFile && a.onShowInfo === b.onShowInfo && sameTorrentFile(a.file, b.file) && a.file.selected === b.file.selected)
+  return <div className={`file-item ${unselected ? 'is-unselected' : ''}`}><div className="file-name">{unselected && <span className="file-unselected-tag">{t('library.notSelected')}</span>}{parseEpisode(file.name) && <span className="file-episode" title="识别到的季集">{episodeLabel(parseEpisode(file.name))}</span>}{file.type === 'video' ? <VideoThumb infoHash={infoHash} file={file} className="file-icon video" fallback="▶" /> : <span className={`file-icon ${file.type}`}>{icons[file.type]}</span>}<strong title={file.name}>{file.name}</strong></div><span className="file-progress"><span className="bar"><span style={{ width: `${percent}%` }} /></span><small>{percent}%</small></span><span className="file-type">{fileTypeLabel(file.type)}</span><span className="file-size">{formatSize(file.size)}</span>{playable ? <span className="file-row-actions"><button className="play-button" onClick={() => onPlayFile(file)}>播放 <span>↗</span></button>{onDownloadFile && <button className="info-button" onClick={() => onDownloadFile(file)} title={t('library.downloadOnly')} aria-label={t('library.downloadOnly')}>↓</button>}<button className="info-button" onClick={() => onShowInfo(file)} title={t('info.buttonTitle')} aria-label={t('info.buttonTitle')}><InfoIcon /></button></span> : <span />}</div>
+}, (a, b) => a.infoHash === b.infoHash && a.onPlayFile === b.onPlayFile && a.onDownloadFile === b.onDownloadFile && a.onShowInfo === b.onShowInfo && sameTorrentFile(a.file, b.file) && a.file.selected === b.file.selected)
 
-const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent, onPlayFile, onResumeTorrent, onRemove, onBack, localLibrary, onImportLocal, onPlayLocalFile, onRemoveLocal, onRefreshLocal, hideResumeStrip, hideHeading }) => {
+const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent, onPlayFile, onDownloadFile, onResumeTorrent, onRemove, onBack, localLibrary, onImportLocal, onPlayLocalFile, onRemoveLocal, onRefreshLocal, hideResumeStrip, hideHeading }) => {
   const [query, setQuery] = useState('')
   const [keyword, setKeyword] = useState('')
   const [copied, setCopied] = useState(false)
@@ -984,7 +986,7 @@ const FileList: React.FC<FileListProps> = ({ torrent, torrents, onSelectTorrent,
               : <div className="empty-state"><span>◌</span><strong>{t('library.waitingFiles')}</strong><p>{t('library.waitingFilesHint')}</p></div>
           : !files.length
             ? <div className="empty-state"><strong>{t('library.noMatchingFiles')}</strong></div>
-            : <div className="file-table"><div className="file-table-head"><span>{t('library.colName')}</span><span>{t('downloads.progress')}</span><span>{t('downloads.taskType')}</span><span>{t('downloads.size')}</span><span /></div>{files.map((file) => <FileRow key={file.path} infoHash={torrent.infoHash} file={file} onPlayFile={onPlayFile} onShowInfo={openInfo} />)}</div>}
+            : <div className="file-table"><div className="file-table-head"><span>{t('library.colName')}</span><span>{t('downloads.progress')}</span><span>{t('downloads.taskType')}</span><span>{t('downloads.size')}</span><span /></div>{files.map((file) => <FileRow key={file.path} infoHash={torrent.infoHash} file={file} onPlayFile={onPlayFile} onDownloadFile={onDownloadFile} onShowInfo={openInfo} />)}</div>}
       {infoTarget && infoTarget.infoHash === torrent.infoHash && <MediaInfoDialog key={`${infoTarget.infoHash}:${infoTarget.file.path}`} infoHash={infoTarget.infoHash} file={infoTarget.file} onClose={closeInfo} />}
     </div>
   )

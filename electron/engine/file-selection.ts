@@ -34,3 +34,34 @@ export function companionSubtitleIndexes(
 export function mergeSelectFileIndexes(selected: string[], extra: string[] = []): string {
   return [...new Set([...selected, ...extra])].join(',')
 }
+
+// 解析 aria2 的 select-file 选项值（缺省/空串表示全选）
+export function parseSelectFileOption(value: string | undefined | null): string[] {
+  if (!value) return []
+  return [...new Set(value.split(',').map((item) => item.trim()).filter(Boolean))]
+}
+
+// 「播放」时的选择语义：并集，绝不收缩已有勾选。
+// files 是 aria2 当前文件列表（selected 字段为 'false'/false 表示未选）；
+// 若当前全选（或没有显式选择）则保持全选；否则保留已选项并并入播放文件与伴随字幕。
+// 返回 aria2 的 select-file 选项值；全选时返回所有序号（也可由调用方按需省略）。
+export function mergePlaybackSelection(
+  files: Array<{ index: string; selected?: string | boolean }>,
+  playingIndexes: string[],
+  extras: string[] = []
+): string {
+  if (!files.length) return mergeSelectFileIndexes(playingIndexes, extras)
+  const all = files.map((file) => file.index)
+  const selected = files.filter((file) => file.selected !== 'false' && file.selected !== false).map((file) => file.index)
+  if (selected.length === all.length) return all.join(',')
+  return mergeSelectFileIndexes([...selected, ...playingIndexes], extras)
+}
+
+// 当前选择是否只是全部文件的一个真子集（用于决定是否需要持久化 select-file）
+export function isStrictSubset(selection: string, allIndexes: string[]): boolean {
+  const picked = parseSelectFileOption(selection)
+  if (!picked.length) return false
+  const all = new Set(allIndexes)
+  if (picked.length >= all.size) return false
+  return picked.every((index) => all.has(index))
+}

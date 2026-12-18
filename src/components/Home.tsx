@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ipc } from '../services/ipc'
 import { t } from '../services/i18n'
 import { LOCAL_MEDIA_FILE_RE, formatSize, taskType, typeLabel, watchLabel, watchPercent } from '../services/task-meta'
+import { waitedSecondsFromAddedAt } from '../../electron/engine/metadata-wait'
 import { getHeroImage } from '../services/thumbnail'
 import FileList from './FileList'
 import { VideoThumb, playableFile, placeholderIcon } from './library-bits'
@@ -92,17 +93,19 @@ const Home: React.FC<HomeProps> = ({ parsingTask, onParsingChange, onTorrentAdde
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   // 勾选状态按任务初始化：文件列表首次到达时默认勾选全部媒体与字幕
   const selectionRef = useRef<{ hash: string; initialized: boolean }>({ hash: '', initialized: false })
-  // 等待元数据的时长：用于把「正在获取」逐步升级为「较慢，建议多等一会儿」而不是突然报错
+  // 等待元数据的时长：用于把「正在获取」逐步升级为「较慢，建议多等一会儿」而不是突然报错。
+  // 用任务自身的 addedAt 计算，切页/重挂载后仍与真实已等时间一致（不再从挂载那一刻从 0 数）。
   const [waitedSeconds, setWaitedSeconds] = useState(0)
-  // 只在「解析中且还没有文件列表」时走秒表；依赖取原始值避免每次状态推送都重建定时器
   const parsingHash = parsingTask?.infoHash ?? ''
   const parsingFileCount = parsingTask?.files.length ?? 0
+  const parsingAddedAt = parsingTask?.addedAt
   useEffect(() => {
-    setWaitedSeconds(0)
-    if (!parsingHash || parsingFileCount > 0) return
-    const timer = window.setInterval(() => setWaitedSeconds((value) => value + 1), 1000)
+    if (!parsingHash || parsingFileCount > 0 || !parsingAddedAt) { setWaitedSeconds(0); return }
+    const compute = () => setWaitedSeconds(waitedSecondsFromAddedAt(parsingAddedAt))
+    compute()
+    const timer = window.setInterval(compute, 1000)
     return () => window.clearInterval(timer)
-  }, [parsingHash, parsingFileCount])
+  }, [parsingHash, parsingFileCount, parsingAddedAt])
   const waitHint = !parsingTask
     ? ''
     : waitedSeconds < 10
@@ -484,6 +487,7 @@ const Home: React.FC<HomeProps> = ({ parsingTask, onParsingChange, onTorrentAdde
         torrents={torrents}
         onSelectTorrent={onSelectTorrent}
         onPlayFile={onDetailFilePlay}
+        onDownloadFile={(file) => { if (selectedTorrent) onDownload(selectedTorrent, [file.path]) }}
         onResumeTorrent={onResumeTorrent}
         onRemove={onRemove}
         onBack={onCloseDetail}

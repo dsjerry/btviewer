@@ -173,6 +173,27 @@ export interface TaskImportSummary {
 export type PostAction = 'none' | 'openDir' | 'openFile' | 'quit' | 'shutdown' | 'sleep'
 
 // 下载引擎全局统计（C2）：侧边栏与托盘展示实时上下行与任务数
+// 边下边播就绪判定（streamReady）：头/尾（moov）/续播窗口是否已下载，以及缺少的字节区间
+export interface StreamReadyRange { start: number; end: number }
+export interface StreamReadyInfo {
+  // 头/尾/续播窗口都就绪，可以挂载播放器
+  ready: boolean
+  // 整个文件已下载完成
+  complete: boolean
+  fileLength: number
+  fileCompleted: number
+  downloadedPieces: number
+  totalPieces: number
+  missing: StreamReadyRange[]
+}
+
+// 起播准备的结果（合并 select-file 并集 + 分片优先级 + unpause 的原子操作）
+export interface PreparePlaybackResult {
+  applied: boolean
+  option: string
+  reason?: string
+}
+
 export interface GlobalStat {
   downloadSpeed: number
   uploadSpeed: number
@@ -353,6 +374,8 @@ export interface AppSettings {
   seedMinutes?: number
   // 边下边播优化：为 BT 任务预置 head/tail 分片优先，为媒体直链启用顺序分片
   streamPriority?: boolean
+  // 启动/恢复 BT 任务时校验已下载数据（关闭时仅在没有 control 文件或重试/重下时校验）
+  verifyOnStart?: boolean
   // 失败自动重试与最大次数
   autoRetry?: boolean
   maxRetries?: number

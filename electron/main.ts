@@ -140,6 +140,7 @@ function engineConfig(settings: AppSettings) {
     seedRatio: settings.seedRatio,
     seedMinutes: settings.seedMinutes,
     streamPriority: settings.streamPriority,
+    verifyOnStart: settings.verifyOnStart,
     autoRetry: settings.autoRetry,
     maxRetries: settings.maxRetries
   }
@@ -217,6 +218,7 @@ async function collectDiagnostics(): Promise<string> {
       seedMode: settings.seedMode,
       listenPort: settings.listenPort,
       streamPriority: settings.streamPriority,
+      verifyOnStart: settings.verifyOnStart,
       autoRetry: settings.autoRetry
     },
     network: await torrentEngine.networkStatus().catch(() => null),
@@ -473,7 +475,9 @@ function setupIPC() {
 
   ipcMain.handle('torrent:add', async (_event, torrentId: string) => {
     try {
-      const status = await torrentEngine.addTask(torrentId, sendStatus)
+      // 磁力/种子不再阻塞在元数据等待上（最长 120s）：立即返回解析态，
+      // 首页解析视图/秒表/提示由状态推送与轮询驱动，真正拿到文件列表后再展示文件
+      const status = await torrentEngine.addTask(torrentId, sendStatus, { wait: false })
       return { success: true, data: status }
     } catch (error) {
       return { success: false, error: getErrorMessage(error) }
@@ -525,7 +529,7 @@ function setupIPC() {
   // 失败重试：清掉 aria2 结果记录（保留磁盘数据）后按原来源重新入队
   ipcMain.handle('torrent:retry', async (_event, infoHash: string) => {
     try {
-      return { success: true, data: await torrentEngine.retryTorrent(infoHash) }
+      return { success: true, data: await torrentEngine.retryTorrent(infoHash, { manual: true }) }
     } catch (error) {
       return { success: false, error: getErrorMessage(error) }
     }
@@ -575,10 +579,28 @@ function setupIPC() {
     }
   })
 
-  // 边下边播：播放/拖动时把待播位置标为优先分片
+  // 边下边播：只对 paused/waiting 的任务下发分片优先级（active 任务不再 changeOption，避免重启）
   ipcMain.handle('torrent:prioritize-stream', async (_event, infoHash: string, offsetBytes?: number) => {
     try {
       return { success: true, data: await torrentEngine.prioritizeStream(infoHash, Number(offsetBytes) || 0) }
+    } catch (error) {
+      return { success: false, error: getErrorMessage(error) }
+    }
+  })
+
+  // 原子起播准备：一次 RPC 完成「恢复选择 + 分片优先 + unpause」，避免 downloadTorrent/resumeTorrent 竞态
+  ipcMain.handle('torrent:prepare-playback', async (_event, infoHash: string, options?: { filePath?: string; offsetBytes?: number }) => {
+    try {
+      return { success: true, data: await torrentEngine.preparePlayback(String(infoHash ?? ''), { filePath: options?.filePath, offsetBytes: Number(options?.offsetBytes) || 0 }) }
+    } catch (error) {
+      return { success: false, error: getErrorMessage(error) }
+    }
+  })
+
+  // 就绪判定：头/尾（moov）/续播窗口是否下载完成，返回缺少区间与进度
+  ipcMain.handle('torrent:stream-ready', async (_event, infoHash: string, filePath: string, startOffset?: number) => {
+    try {
+      return { success: true, data: await torrentEngine.streamReady(String(infoHash ?? ''), String(filePath ?? ''), Number(startOffset) || 0) }
     } catch (error) {
       return { success: false, error: getErrorMessage(error) }
     }
@@ -1007,7 +1029,7 @@ function setupIPC() {
     }
 
     try {
-      const status = await torrentEngine.addTask(result.filePaths[0], sendStatus)
+      const status = await torrentEngine.addTask(result.filePaths[0], sendStatus, { wait: false })
       return { success: true, data: status }
     } catch (error) {
       return { success: false, error: getErrorMessage(error) }

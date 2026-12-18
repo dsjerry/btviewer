@@ -1,4 +1,4 @@
-import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaInfo, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, SubtitleCandidate, SubtitleDownloadResult, SubtitleSearchResult, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
+import type { AppSettings, BatchAddSummary, Bookmark, BrowseBounds, BrowseTab, CompatPlanResult, CompatProgressEvent, CompatStartResult, EngineNetworkStatus, GlobalStat, IPCResult, LocalMediaEntry, MediaInfo, MediaCollection, MediaCollectionItem, AiModelId, AiModelStatus, PreparePlaybackResult, ProxyTarget, RatingEntry, SmartCollection, SmartCollectionRules, SniffedMedia, SpriteMeta, StreamReadyInfo, SubtitleCandidate, SubtitleDownloadResult, SubtitleSearchResult, TaskHistoryEntry, TaskImportSummary, TaskPeer, TorrentFileInfo, TorrentStatus, WatchProgress } from '../types'
 import type { StereoMode } from './stereo3d'
 import type { DetectedFaceDraft, FaceView, PersonSummary } from './people'
 
@@ -52,7 +52,11 @@ export interface ElectronAPI {
   moveTask: (infoHash: string, action: 'top' | 'up' | 'down') => Promise<IPCResult>
   pauseAll: () => Promise<IPCResult<string[]>>
   resumeAll: () => Promise<IPCResult<string[]>>
-  prioritizeStream: (infoHash: string, offsetBytes?: number) => Promise<IPCResult<{ applied: boolean; option: string }>>
+  prioritizeStream: (infoHash: string, offsetBytes?: number) => Promise<IPCResult<{ applied: boolean; option: string; reason?: string }>>
+  // 原子起播准备：合并下发 select-file（并集）+ bt-prioritize-piece 后 unpause，避免活动任务被重启
+  preparePlayback: (infoHash: string, options?: { filePath?: string; offsetBytes?: number }) => Promise<IPCResult<PreparePlaybackResult>>
+  // 就绪判定：头/尾/续播窗口是否已下载，返回缺少区间与进度
+  streamReady: (infoHash: string, filePath: string, startOffset?: number) => Promise<IPCResult<StreamReadyInfo>>
   taskPeers: (infoHash: string) => Promise<IPCResult<TaskPeer[]>>
   taskTrackers: (infoHash: string) => Promise<IPCResult<string[]>>
   networkStatus: () => Promise<IPCResult<EngineNetworkStatus>>
@@ -217,6 +221,8 @@ export const ipc: ElectronAPI = {
   pauseAll: () => getElectronAPI().pauseAll(),
   resumeAll: () => getElectronAPI().resumeAll(),
   prioritizeStream: (infoHash, offsetBytes) => getElectronAPI().prioritizeStream(infoHash, offsetBytes),
+  preparePlayback: (infoHash, options) => getElectronAPI().preparePlayback(infoHash, options),
+  streamReady: (infoHash, filePath, startOffset) => getElectronAPI().streamReady(infoHash, filePath, startOffset),
   taskPeers: (infoHash) => getElectronAPI().taskPeers(infoHash),
   taskTrackers: (infoHash) => getElectronAPI().taskTrackers(infoHash),
   networkStatus: () => getElectronAPI().networkStatus(),
