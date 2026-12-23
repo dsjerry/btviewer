@@ -21,7 +21,6 @@ interface Props {
   onPreviewEnd: () => void
   onCommitMode: (mode: ThemeMode, origin?: ThemeClickOrigin) => void
   onCommitSpectrum: (spectrum: SpectrumThemeSettings, origin?: ThemeClickOrigin) => void
-  onReset: (origin?: ThemeClickOrigin) => void
 }
 
 const modeOptions = (): Array<{ value: ThemeMode; label: string; icon: string }> => [
@@ -50,7 +49,7 @@ const ThumbMini: React.FC<{ variant: 'light' | 'dark'; label?: string }> = ({ va
 
 const ThemeWorkbench: React.FC<Props> = ({
   effectiveMode, spectrum, effectiveSpectrum, resolvedMode, previewTorrent,
-  onPreviewMode, onPreviewSpectrum, onPreviewEnd, onCommitMode, onCommitSpectrum, onReset
+  onPreviewMode, onPreviewSpectrum, onPreviewEnd, onCommitMode, onCommitSpectrum
 }) => {
   const [intensityDraft, setIntensityDraft] = useState(() => resolveAppearance(effectiveSpectrum, resolvedMode).intensity)
   const intensityRef = useRef(intensityDraft)
@@ -231,11 +230,6 @@ const ThemeWorkbench: React.FC<Props> = ({
                 <span className="spectrum-preset-name">{t('settings.themeCustomColor')}</span>
                 <code>{effectiveAppearance.accent === 'custom' ? effectiveAppearance.customColor.slice(1).toUpperCase() : 'HEX'}</code>
               </button>
-            </div>
-            <div className="spectrum-inline-actions">
-              <button type="button" className="small-button" onClick={openCustomPicker}>{t('settings.themeCustomColor')}</button>
-              <button type="button" className="small-button" onClick={(event) => onReset(originOf(event))}>{t('settings.themeReset')}</button>
-              <span className="spectrum-hint">{t('settings.themeHoverPreview')}</span>
             </div>
           </section>
 

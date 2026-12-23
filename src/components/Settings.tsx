@@ -83,12 +83,11 @@ interface SettingsProps {
   onPreviewEnd: () => void
   onCommitMode: (mode: ThemeMode, origin?: ThemeClickOrigin) => void
   onCommitSpectrum: (spectrum: SpectrumThemeSettings, origin?: ThemeClickOrigin) => void
-  onReset: (origin?: ThemeClickOrigin) => void
   language: Language
   onLanguageChange: (language: Language) => void
 }
 
-const Settings: React.FC<SettingsProps> = ({ theme, effectiveMode, spectrum, effectiveSpectrum, resolvedMode, previewTorrent, onPreviewMode, onPreviewSpectrum, onPreviewEnd, onCommitMode, onCommitSpectrum, onReset, language, onLanguageChange }) => {
+const Settings: React.FC<SettingsProps> = ({ theme, effectiveMode, spectrum, effectiveSpectrum, resolvedMode, previewTorrent, onPreviewMode, onPreviewSpectrum, onPreviewEnd, onCommitMode, onCommitSpectrum, language, onLanguageChange }) => {
   const [state, setState] = useState<SettingsState | null>(null)
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null)
   // yt-dlp 可用性：页面打开时自动检测一次，也可手动重新检测
@@ -411,7 +410,6 @@ const Settings: React.FC<SettingsProps> = ({ theme, effectiveMode, spectrum, eff
               onPreviewEnd={onPreviewEnd}
               onCommitMode={onCommitMode}
               onCommitSpectrum={onCommitSpectrum}
-              onReset={onReset}
             />
           </div>
           <div className="settings-card">

@@ -66,9 +66,9 @@ describe('resolveAccent', () => {
     const ids = THEME_ACCENTS.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids).toContain(DEFAULT_THEME_ACCENT)
-    expect(ids).toHaveLength(10)
+    expect(ids).toHaveLength(11)
     expect(ids.map((id) => THEME_ACCENTS.find((item) => item.id === id)?.swatch)).toEqual([
-      '#d8f36a', '#7cc7ff', '#b79bff', '#ff9d62', '#ff9fbd',
+      '#d8f36a', '#7cc7ff', '#b79bff', '#ff9d62', '#ff9fbd', '#ff6bd6',
       '#ff747a', '#e8c785', '#56e0cd', '#cba78d', '#d5d8e0'
     ])
   })

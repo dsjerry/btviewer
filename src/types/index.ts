@@ -323,7 +323,7 @@ export interface EngineNetworkStatus {
 export type ThemeMode = 'light' | 'dark' | 'system'
 
 // 主题强调色：每个预设在暗色/亮色主题下各有对应色值（见 global.css 的 [data-accent] 规则）
-export type ThemeAccent = 'lime' | 'glacier' | 'violet' | 'sunset' | 'sakura' | 'coral' | 'champagne' | 'mint' | 'mocha' | 'titanium'
+export type ThemeAccent = 'lime' | 'glacier' | 'violet' | 'sunset' | 'sakura' | 'magenta' | 'coral' | 'champagne' | 'mint' | 'mocha' | 'titanium'
 
 // 旧版五色 ID（设置迁移时映射到新预设）
 export type LegacyThemeAccent = 'sky' | 'amber' | 'rose'

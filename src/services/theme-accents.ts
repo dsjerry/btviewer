@@ -16,6 +16,7 @@ export const THEME_ACCENTS: readonly ThemeAccentPreset[] = [
   { id: 'violet', swatch: '#b79bff', labelKey: 'settings.accentViolet' },
   { id: 'sunset', swatch: '#ff9d62', labelKey: 'settings.accentSunset' },
   { id: 'sakura', swatch: '#ff9fbd', labelKey: 'settings.accentSakura' },
+  { id: 'magenta', swatch: '#ff6bd6', labelKey: 'settings.accentMagenta' },
   { id: 'coral', swatch: '#ff747a', labelKey: 'settings.accentCoral' },
   { id: 'champagne', swatch: '#e8c785', labelKey: 'settings.accentChampagne' },
   { id: 'mint', swatch: '#56e0cd', labelKey: 'settings.accentMint' },
