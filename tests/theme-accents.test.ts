@@ -46,7 +46,7 @@ const presets = THEME_ACCENTS.map((preset) => {
 })
 
 describe('resolveAccent', () => {
-  it('接受所有预设，未知值回落到默认霓虹绿', () => {
+  it('接受所有预设，未知值回落到默认青柠', () => {
     for (const preset of THEME_ACCENTS) expect(resolveAccent(preset.id)).toBe(preset.id)
     expect(resolveAccent(undefined)).toBe('lime')
     expect(resolveAccent('')).toBe('lime')
@@ -54,10 +54,23 @@ describe('resolveAccent', () => {
     expect(resolveAccent(42)).toBe('lime')
   })
 
-  it('预设 id 唯一且含默认色', () => {
+  it('兼容旧五色 ID：sky/amber/rose 映射到新预设，lime/violet 保持不变', () => {
+    expect(resolveAccent('lime')).toBe('lime')
+    expect(resolveAccent('sky')).toBe('glacier')
+    expect(resolveAccent('violet')).toBe('violet')
+    expect(resolveAccent('amber')).toBe('sunset')
+    expect(resolveAccent('rose')).toBe('sakura')
+  })
+
+  it('预设 id 唯一、含默认色且共 10 套', () => {
     const ids = THEME_ACCENTS.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids).toContain(DEFAULT_THEME_ACCENT)
+    expect(ids).toHaveLength(10)
+    expect(ids.map((id) => THEME_ACCENTS.find((item) => item.id === id)?.swatch)).toEqual([
+      '#d8f36a', '#7cc7ff', '#b79bff', '#ff9d62', '#ff9fbd',
+      '#ff747a', '#e8c785', '#56e0cd', '#cba78d', '#d5d8e0'
+    ])
   })
 })
 

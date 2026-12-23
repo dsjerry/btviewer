@@ -55,9 +55,19 @@ html[data-theme='light'][data-accent]{
 --scrollbar-grad-a:color-mix(in srgb,var(--accent-raw) 45%,#c8ccb2);--scrollbar-grad-b:color-mix(in srgb,var(--accent-raw) 30%,#b9bd9f);
 --scrollbar-grad-hover-b:color-mix(in srgb,var(--accent-raw) 55%,#c8ccb2);--scrollbar-thumb-mini:color-mix(in srgb,var(--accent-raw) 18%,#c8ccb2);
 }
-/* 各预设原始色（--accent-raw 与 Settings 色板一致；--accent-on 为填充色块上的深色文字） */
-html[data-accent='sky']{--accent-raw:#7cc7ff;--accent-bright:#d9eeff;--accent-hover:#a9dbff;--accent-notice:#93d4ff;--accent-muted:#b5dcf5;--accent-light-text:#0f5f8f;--accent-light-hover:#0b4a70;--accent-light-border:#4e90b8;--accent-on:#081823}
+/* 各预设原始色（--accent-raw 与 Settings 色板一致；--accent-on 为填充色块上的深色文字）
+   Spectrum 10 套：青柠 / 冰川蓝 / 紫晶 / 日落橘 / 樱花 / 珊瑚 / 香槟 / 薄荷 / 摩卡 / 钛灰 */
+html[data-accent='glacier']{--accent-raw:#7cc7ff;--accent-bright:#d9eeff;--accent-hover:#a9dbff;--accent-notice:#93d4ff;--accent-muted:#b5dcf5;--accent-light-text:#0f5f8f;--accent-light-hover:#0b4a70;--accent-light-border:#4e90b8;--accent-on:#081823}
 html[data-accent='violet']{--accent-raw:#b79bff;--accent-bright:#ece3ff;--accent-hover:#cdb9ff;--accent-notice:#c4acff;--accent-muted:#d3c2f5;--accent-light-text:#573a9e;--accent-light-hover:#442c80;--accent-light-border:#8d76c9;--accent-on:#140f26}
+html[data-accent='sunset']{--accent-raw:#ff9d62;--accent-bright:#ffc48f;--accent-hover:#ffaf72;--accent-notice:#ffb05f;--accent-muted:#ffd0ac;--accent-light-text:#a34a00;--accent-light-hover:#8f3800;--accent-light-border:#d17336;--accent-on:#11110f}
+html[data-accent='sakura']{--accent-raw:#ff9fbd;--accent-bright:#ffc6e1;--accent-hover:#ffb1d0;--accent-notice:#ffacb8;--accent-muted:#ffd3e5;--accent-light-text:#a04968;--accent-light-hover:#8c3757;--accent-light-border:#c96e8c;--accent-on:#11110f}
+html[data-accent='coral']{--accent-raw:#ff747a;--accent-bright:#ff9ea0;--accent-hover:#ff858b;--accent-notice:#ff856c;--accent-muted:#ffb1b1;--accent-light-text:#ad2738;--accent-light-hover:#980928;--accent-light-border:#e16168;--accent-on:#11110f}
+html[data-accent='champagne']{--accent-raw:#e8c785;--accent-bright:#ffecb0;--accent-hover:#fdda96;--accent-notice:#ead992;--accent-muted:#fde9c0;--accent-light-text:#856723;--accent-light-hover:#73560b;--accent-light-border:#a78746;--accent-on:#11110f}
+html[data-accent='mint']{--accent-raw:#56e0cd;--accent-bright:#8efff0;--accent-hover:#67f5e1;--accent-notice:#5ceceb;--accent-muted:#b2fcef;--accent-light-text:#007869;--accent-light-hover:#006658;--accent-light-border:#009d8c;--accent-on:#11110f}
+html[data-accent='mocha']{--accent-raw:#cba78d;--accent-bright:#eccbb3;--accent-hover:#dfba9e;--accent-notice:#d4b696;--accent-muted:#e8d0c0;--accent-light-text:#7c5b43;--accent-light-hover:#6a4a33;--accent-light-border:#a7846b;--accent-on:#11110f}
+html[data-accent='titanium']{--accent-raw:#d5d8e0;--accent-bright:#f6f8ff;--accent-hover:#e9ecf4;--accent-notice:#e4e5ed;--accent-muted:#e6ebf9;--accent-light-text:#6c6e76;--accent-light-hover:#5b5d65;--accent-light-border:#888a92;--accent-on:#11110f}
+/* 旧五色 ID 兼容：正常由 resolveAccent 映射到新预设，这里保留旧选择器兜底（旧 sky/amber/rose 设置仍可显示） */
+html[data-accent='sky']{--accent-raw:#7cc7ff;--accent-bright:#d9eeff;--accent-hover:#a9dbff;--accent-notice:#93d4ff;--accent-muted:#b5dcf5;--accent-light-text:#0f5f8f;--accent-light-hover:#0b4a70;--accent-light-border:#4e90b8;--accent-on:#081823}
 html[data-accent='amber']{--accent-raw:#ffb454;--accent-bright:#ffe6c2;--accent-hover:#ffc97d;--accent-notice:#ffc06a;--accent-muted:#f5cf9a;--accent-light-text:#7a4708;--accent-light-hover:#5f3705;--accent-light-border:#c08a3a;--accent-on:#1d1305}
 html[data-accent='rose']{--accent-raw:#ff8fb1;--accent-bright:#ffdbe6;--accent-hover:#ffaec7;--accent-notice:#ff9dbb;--accent-muted:#f5bccd;--accent-light-text:#a1264b;--accent-light-hover:#7e1c3a;--accent-light-border:#c9688a;--accent-on:#240d16}
 

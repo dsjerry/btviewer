@@ -1,4 +1,4 @@
-import type { ThemeAccent } from '../types'
+import type { LegacyThemeAccent, ThemeAccent } from '../types'
 
 // 主题强调色预设（纯数据，便于单测；实际色值在 global.css 的 [data-accent] 块里）
 export const DEFAULT_THEME_ACCENT: ThemeAccent = 'lime'
@@ -12,13 +12,42 @@ export interface ThemeAccentPreset {
 
 export const THEME_ACCENTS: readonly ThemeAccentPreset[] = [
   { id: 'lime', swatch: '#d8f36a', labelKey: 'settings.accentLime' },
-  { id: 'sky', swatch: '#7cc7ff', labelKey: 'settings.accentSky' },
+  { id: 'glacier', swatch: '#7cc7ff', labelKey: 'settings.accentGlacier' },
   { id: 'violet', swatch: '#b79bff', labelKey: 'settings.accentViolet' },
-  { id: 'amber', swatch: '#ffb454', labelKey: 'settings.accentAmber' },
-  { id: 'rose', swatch: '#ff8fb1', labelKey: 'settings.accentRose' }
+  { id: 'sunset', swatch: '#ff9d62', labelKey: 'settings.accentSunset' },
+  { id: 'sakura', swatch: '#ff9fbd', labelKey: 'settings.accentSakura' },
+  { id: 'coral', swatch: '#ff747a', labelKey: 'settings.accentCoral' },
+  { id: 'champagne', swatch: '#e8c785', labelKey: 'settings.accentChampagne' },
+  { id: 'mint', swatch: '#56e0cd', labelKey: 'settings.accentMint' },
+  { id: 'mocha', swatch: '#cba78d', labelKey: 'settings.accentMocha' },
+  { id: 'titanium', swatch: '#d5d8e0', labelKey: 'settings.accentTitanium' }
 ]
 
-// 设置文件是纯 JSON，可能被手改成未知值：一律回落到默认色
+// 旧五色 ID → 新预设：旧设置文件里的 themeColor 仍能平滑加载
+const LEGACY_ACCENTS: Record<LegacyThemeAccent, ThemeAccent> = {
+  sky: 'glacier',
+  amber: 'sunset',
+  rose: 'sakura'
+}
+
+export const LEGACY_ACCENT_MAP: Readonly<Record<string, ThemeAccent>> = {
+  ...LEGACY_ACCENTS,
+  // 旧默认值本身仍有效
+  lime: 'lime',
+  violet: 'violet'
+}
+
+export function isPresetAccent(value: unknown): value is ThemeAccent {
+  return THEME_ACCENTS.some((item) => item.id === value)
+}
+
+export function accentSwatch(accent: ThemeAccent): string {
+  return THEME_ACCENTS.find((item) => item.id === accent)?.swatch ?? THEME_ACCENTS[0].swatch
+}
+
+// 设置文件是纯 JSON，可能被手改成未知值：旧五色 ID 映射到新预设，其它未知值回落默认色
 export function resolveAccent(value: unknown): ThemeAccent {
-  return THEME_ACCENTS.some((item) => item.id === value) ? (value as ThemeAccent) : DEFAULT_THEME_ACCENT
+  if (isPresetAccent(value)) return value
+  if (typeof value === 'string' && value in LEGACY_ACCENT_MAP) return LEGACY_ACCENT_MAP[value]
+  return DEFAULT_THEME_ACCENT
 }

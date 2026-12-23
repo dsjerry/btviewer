@@ -323,7 +323,34 @@ export interface EngineNetworkStatus {
 export type ThemeMode = 'light' | 'dark' | 'system'
 
 // 主题强调色：每个预设在暗色/亮色主题下各有对应色值（见 global.css 的 [data-accent] 规则）
-export type ThemeAccent = 'lime' | 'sky' | 'violet' | 'amber' | 'rose'
+export type ThemeAccent = 'lime' | 'glacier' | 'violet' | 'sunset' | 'sakura' | 'coral' | 'champagne' | 'mint' | 'mocha' | 'titanium'
+
+// 旧版五色 ID（设置迁移时映射到新预设）
+export type LegacyThemeAccent = 'sky' | 'amber' | 'rose'
+
+// 单个明暗模式的外观配置：预设 ID 或自定义 HEX + 氛围强度
+// accent 为 'custom' 时颜色取自 customColor；intensity 为 0-100 的氛围百分比
+export interface ModeAppearance {
+  accent: ThemeAccent | 'custom'
+  customColor: string
+  intensity: number
+}
+
+// Spectrum 完整主题设置；与旧的 theme/themeColor 字段并存，向后兼容旧设置文件
+export interface SpectrumThemeSettings {
+  version: 1
+  // 关闭 perMode 时的共享外观；开启后按当前明暗分别读取 light/dark
+  accent: ThemeAccent | 'custom'
+  customColor: string
+  intensity: number
+  perMode: boolean
+  light: ModeAppearance
+  dark: ModeAppearance
+  // 最近使用的自定义颜色（最新在前，最多 8 个）
+  recentColors: string[]
+  // 播放器使用封面/缩略图动态取色（默认关闭）
+  playerDynamicColor: boolean
+}
 
 // 界面语言（C6）：默认中文，可切英文
 export type Language = 'zh' | 'en'
@@ -343,8 +370,10 @@ export interface AppSettings {
   proxy?: string
   logDir?: string
   theme?: ThemeMode
-  // 主题强调色（缺省 lime，保持原有霓虹绿）
+  // 主题强调色（旧字段：缺省 lime；写入时同步为当前预设，供旧版本兼容读取）
   themeColor?: ThemeAccent
+  // Spectrum 主题完整设置（强度、自定义取色、明暗分别记忆、最近颜色、播放器动态取色）
+  themeSpectrum?: SpectrumThemeSettings
   // 界面语言（缺省中文）
   language?: Language
   // 关闭窗口时是否隐藏到托盘；缺省视为开启
