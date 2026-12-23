@@ -1,6 +1,6 @@
 {
   "name": "btviewer",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "BT在线播放桌面应用 - 支持磁力链接和torrent文件在线播放",
   "main": "release/app/main/main.js",
   "author": {
