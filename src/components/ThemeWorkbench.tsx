@@ -136,7 +136,7 @@ const ThemeWorkbench: React.FC<Props> = ({
 
   // 不用 useMemo：切换语言后预览里的示例标题也需要跟着立即刷新
   const previewTask = previewTorrent ? {
-    name: previewTorrent.name,
+    name: t('settings.themePreviewTaskName'),
     progress: Math.min(100, Math.max(0, Math.round(previewTorrent.progress * 100))),
     down: formatSpeed(previewTorrent.downloadSpeed || 0),
     peers: previewTorrent.numPeers,
