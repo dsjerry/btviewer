@@ -1,4 +1,5 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { ipc } from './services/ipc'
 import { mergeStatusUpdate, sameTorrentList } from './services/torrent-diff'
 import { sameLocalList } from './services/local-diff'
@@ -8,10 +9,10 @@ import Settings from './components/Settings'
 import ErrorBoundary from './components/ErrorBoundary'
 import AppIcon from './components/AppIcon'
 import BrowserPage from './components/BrowserPage'
-import type { GlobalStat, Language, LocalMediaEntry, PlaylistEntry, SniffedMedia, ThemeAccent, ThemeMode, TorrentStatus, TorrentFileInfo } from './types'
+import type { GlobalStat, Language, LocalMediaEntry, PlaylistEntry, SniffedMedia, SpectrumThemeSettings, ThemeMode, TorrentStatus, TorrentFileInfo } from './types'
 import { LOCAL_MEDIA_HASH } from './types'
-import { applyAccent, applyTheme, watchSystemTheme } from './services/theme'
-import { DEFAULT_THEME_ACCENT, resolveAccent } from './services/theme-accents'
+import { applySpectrumTheme, isVideoPlaying, prefersReducedMotion, readBootCache, runThemeTransition } from './services/theme'
+import { defaultSpectrumTheme, legacyThemeColor, resetSpectrumTheme, resolveSpectrumSettings } from './services/spectrum-theme'
 import { setLanguage as applyLanguage, t } from './services/i18n'
 import { formatSpeed, localEntryToFile, LOCAL_MEDIA_FILE_RE } from './services/task-meta'
 import { buildPlaylist } from './services/playlist'
@@ -19,6 +20,7 @@ import { sniffedMime } from './services/sniffed-media'
 import { startPeopleAnalysis } from './services/people-runtime'
 import { personFilterKey } from './services/people'
 import { PeoplePage } from './components/PeoplePage'
+import ThemeQuickPanel from './components/ThemeQuickPanel'
 
 type ViewMode = 'home' | 'player' | 'browser' | 'people' | 'settings'
 // 任务列表固定按名称排序；返回新数组避免原地排序改变身份
@@ -52,10 +54,17 @@ const App: React.FC = () => {
   const [loadError, setLoadError] = useState<string | null>(null)
   // 首页解析中的任务 hash：提升到 App 级，切页后回来可恢复解析视图（任务状态从 torrents 实时派生）
   const [parsingHash, setParsingHash] = useState<string | null>(null)
-  // 外观主题：启动时从设置读取，变更立即应用并持久化
-  const [themeMode, setThemeMode] = useState<ThemeMode>('system')
-  // 主题强调色：暗色/亮色各有一套对应色值，缺省为霓虹绿
-  const [themeAccent, setThemeAccent] = useState<ThemeAccent>(DEFAULT_THEME_ACCENT)
+  // 外观主题：启动时先用首屏缓存避免闪色，再从设置读取；预览状态只改 DOM 不落盘
+  const bootCache = useMemo(() => readBootCache(), [])
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => bootCache?.mode ?? 'system')
+  const [spectrum, setSpectrum] = useState<SpectrumThemeSettings>(() => bootCache?.spectrum ?? defaultSpectrumTheme())
+  const [preview, setPreview] = useState<{ mode?: ThemeMode; spectrum?: SpectrumThemeSettings } | null>(null)
+  const [systemDark, setSystemDark] = useState(() => {
+    try { return window.matchMedia('(prefers-color-scheme: dark)').matches } catch { return true }
+  })
+  const effectiveMode = preview?.mode ?? themeMode
+  const effectiveSpectrum = preview?.spectrum ?? spectrum
+  const resolvedMode: 'light' | 'dark' = effectiveMode === 'system' ? (systemDark ? 'dark' : 'light') : effectiveMode
   // 全局统计（C2）：侧边栏实时上下行；全局限速快速控制
   const [globalStat, setGlobalStat] = useState<GlobalStat | null>(null)
   const [speedLimit, setSpeedLimit] = useState('')
@@ -67,8 +76,8 @@ const App: React.FC = () => {
       try {
         const result = await ipc.getSettings()
         if (!result.success || !result.data) return
-        if (result.data.theme) setThemeMode(result.data.theme)
-        if (result.data.themeColor) setThemeAccent(resolveAccent(result.data.themeColor))
+        if (result.data.theme === 'light' || result.data.theme === 'dark' || result.data.theme === 'system') setThemeMode(result.data.theme)
+        setSpectrum(resolveSpectrumSettings(result.data.themeSpectrum, result.data.themeColor))
         if (result.data.language) { setLanguageState(result.data.language); applyLanguage(result.data.language) }
         setSpeedLimit(result.data.speedLimit && result.data.speedLimit !== '0' ? result.data.speedLimit : '')
       } catch { /* 读不到设置时保持默认 */ }
@@ -128,13 +137,43 @@ const App: React.FC = () => {
       setSpeedLimit(next === '0' ? '' : next)
     } catch (error) { setLoadError(error instanceof Error ? error.message : t('app.limitFailed')) }
   }
-  useEffect(() => { void (async () => { try { const result = await ipc.getSettings(); if (result.success && result.data?.theme) setThemeMode(result.data.theme) } catch { /* 读不到设置时保持跟随系统 */ } })() }, [])
   // 人物合集：应用启动时若已开启则恢复后台分析（模型缺失时循环会自行退出）
   useEffect(() => { void ipc.getSettings().then((result) => { if (result.success && result.data?.peopleEnabled) startPeopleAnalysis() }).catch(() => undefined) }, [])
-  useEffect(() => { applyTheme(themeMode); return watchSystemTheme(themeMode) }, [themeMode])
-  useEffect(() => { applyAccent(themeAccent) }, [themeAccent])
-  const changeTheme = (mode: ThemeMode) => { setThemeMode(mode); void ipc.saveSettings({ theme: mode }).catch(() => undefined) }
-  const changeThemeAccent = (accent: ThemeAccent) => { setThemeAccent(accent); void ipc.saveSettings({ themeColor: accent }).catch(() => undefined) }
+  // 跟随系统亮暗：系统切换时更新 resolvedMode（perMode 与自定义派生色随之刷新）
+  useEffect(() => {
+    let mq: MediaQueryList
+    try { mq = window.matchMedia('(prefers-color-scheme: dark)') } catch { return () => undefined }
+    const onChange = () => setSystemDark(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  // 主题应用到 DOM：预览不写首屏缓存，提交/启动时写入
+  useLayoutEffect(() => {
+    applySpectrumTheme({ mode: effectiveMode, resolved: resolvedMode, spectrum: effectiveSpectrum }, { persistBoot: !preview })
+  }, [effectiveMode, resolvedMode, effectiveSpectrum, preview])
+  useEffect(() => { setPreview(null) }, [viewMode])
+  const previewMode = useCallback((mode: ThemeMode) => setPreview({ mode }), [])
+  const previewSpectrum = useCallback((next: SpectrumThemeSettings) => setPreview({ spectrum: next }), [])
+  const previewEnd = useCallback(() => setPreview(null), [])
+  const commitAppearance = useCallback((nextMode: ThemeMode, nextSpectrum: SpectrumThemeSettings, origin?: { x: number; y: number }) => {
+    const update = () => {
+      flushSync(() => {
+        setThemeMode(nextMode)
+        setSpectrum(nextSpectrum)
+        setPreview(null)
+      })
+    }
+    runThemeTransition(update, { origin, reducedMotion: prefersReducedMotion(), playing: isVideoPlaying() })
+    const nextResolved = nextMode === 'system' ? (systemDark ? 'dark' : 'light') : nextMode
+    void ipc.saveSettings({
+      theme: nextMode,
+      themeColor: legacyThemeColor(nextSpectrum, nextResolved),
+      themeSpectrum: nextSpectrum
+    }).catch(() => undefined)
+  }, [systemDark])
+  const commitThemeMode = useCallback((mode: ThemeMode, origin?: { x: number; y: number }) => commitAppearance(mode, spectrum, origin), [commitAppearance, spectrum])
+  const commitSpectrum = useCallback((next: SpectrumThemeSettings, origin?: { x: number; y: number }) => commitAppearance(themeMode, next, origin), [commitAppearance, themeMode])
+  const resetTheme = useCallback((origin?: { x: number; y: number }) => commitAppearance('system', resetSpectrumTheme(), origin), [commitAppearance])
   // 状态无变化时保持原数组身份，避免每 10 秒轮询触发整树重渲染
   const refreshStatuses = useCallback(async () => {
     try {
@@ -326,7 +365,7 @@ const App: React.FC = () => {
   }, [selectedHash, refreshStatuses])
   const downloadParsedTask = useCallback(async (status: TorrentStatus, filePaths?: string[]) => { const result = await ipc.downloadTorrent(status.infoHash, filePaths); if (!result.success) { setLoadError(result.error || '开始下载失败'); return }; await refreshStatuses(); setDownloadsOpen(true) }, [refreshStatuses])
   // 首页 = 影院化媒体库（hero/海报行 + FileList 库视图）；设置与播放器仍为独立视图，其余情况一律回落首页
-  const content = <ErrorBoundary>{loading ? <div className="page-center"><div className="loading-spinner" /><span>{t('shell.connecting')}</span></div> : viewMode === 'settings' ? <Settings theme={themeMode} onThemeChange={changeTheme} accent={themeAccent} onAccentChange={changeThemeAccent} language={language} onLanguageChange={changeLanguage} /> : viewMode === 'people' ? <PeoplePage onOpenPerson={openPersonInLibrary} onOpenSettings={() => setViewMode('settings')} /> : viewMode === 'browser' ? <BrowserPage onPlay={playSniffed} onAddTask={addSniffedTask} downloadsOpen={downloadsOpen} onToggleDownloads={() => setDownloadsOpen((value) => !value)} onBack={() => setViewMode('home')} /> : viewMode === 'player' && playingFile && (selectedTorrent || playingFile.localPath || playingFile.remote) ? <Suspense fallback={<div className="page-center"><div className="loading-spinner" /><span>{t('shell.loadingPlayer')}</span></div>}><Player infoHash={playingFile.localPath ? LOCAL_MEDIA_HASH : selectedTorrent?.infoHash || ''} file={playingFile} subtitles={attachableSubtitles} playlist={playlist} onSelectFile={(entry) => void playEntry(entry)} onBack={() => { setPlayingFile(null); setViewMode(playerOrigin) }} /></Suspense> : <Home parsingTask={parsingTask} onParsingChange={setParsingHash} onTorrentAdded={added} onPlayFile={playParsedFile} onDownload={(status, filePaths) => void downloadParsedTask(status, filePaths)} onQuickDownload={() => { void refreshStatuses(); setDownloadsOpen(true) }} onDropMedia={(paths) => void importAndPlay(paths)} torrents={torrents} selectedTorrent={selectedTorrent} localLibrary={localLibrary} onSelectTorrent={selectTorrent} onResumeTorrent={resumeTorrent} onDetailFilePlay={(file) => { if (selectedTorrent) void startPlay(selectedTorrent, file) }} onRemove={(torrent, destroy) => void removeTorrent(torrent, destroy)} onCloseDetail={() => setSelectedHash(null)} onImportLocal={() => void importLocal()} onPlayLocalFile={playLocalEntry} onRemoveLocal={(entry, deleteFile) => void removeLocalEntry(entry, deleteFile)} onRefreshLocal={refreshLocalLibrary} />}</ErrorBoundary>
-  return <div className="app-shell" onDragOver={onShellDragOver} onDrop={onShellDrop}><aside className={`app-sidebar ${collapsed ? 'is-collapsed' : ''}`}><button className="brand" onClick={toggleCollapsed} title={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-expanded={!collapsed}><AppIcon className="brand-mark" decorative /><span className="brand-name">BT<span>Viewer</span></span><span className="brand-toggle" aria-hidden="true">‹</span></button><nav className="main-nav">{navItems.map((item) => <button key={item.key} className={`nav-item ${(viewMode === item.key || (viewMode === 'player' && item.key === 'home')) ? 'is-active' : ''}`} onClick={() => setViewMode(item.key)}><span className="nav-icon">{item.icon}</span><span className="nav-label">{t(item.labelKey)}</span></button>)}</nav><div className="sidebar-bottom"><span className="online-dot" />{!collapsed && (globalStat && (globalStat.downloadSpeed > 0 || globalStat.uploadSpeed > 0) ? <span className="global-speed"><b>↓</b>{formatSpeed(globalStat.downloadSpeed)}<b>↑</b>{formatSpeed(globalStat.uploadSpeed)}</span> : <span>{t('shell.online')}</span>)}<button className={`limit-trigger ${speedLimit ? 'is-on' : ''}`} onClick={() => setLimitOpen((value) => !value)} title={t('shell.limitTitle')}>{speedLimit ? `${t('shell.limit')} ${speedLimit}` : t('shell.limit')}</button>{limitOpen && <div className="limit-popover"><div className="limit-popover-head">{t('shell.limitTitle')}<span>{speedLimit ? t('shell.limitCurrent', { value: speedLimit }) : t('shell.limitNone')}</span></div><div className="limit-presets">{[['', t('shell.limitOff')], ['1M', '1M'], ['3M', '3M'], ['5M', '5M'], ['10M', '10M']].map(([value, label]) => <button key={value || 'off'} className={speedLimit === value ? 'is-active' : ''} onClick={() => void applySpeedLimit(value)}>{label}</button>)}</div><small>{t('shell.limitHint')}</small></div>}</div></aside><main className="app-main"><header className="topbar"><div className="window-drag" /><div className="topbar-right"><div className="window-controls no-drag"><button onClick={() => void ipc.minimizeWindow()} aria-label={t('shell.minimize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10" stroke="currentColor" strokeWidth="1" /></svg></button><button onClick={() => void ipc.toggleMaximizeWindow()} aria-label={t('shell.maximize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1" /></svg></button><button className="close-control" onClick={() => void ipc.closeWindow()} aria-label={t('shell.close')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeWidth="1" /></svg></button></div></div></header>{loadError && <div className="error-banner"><span>!</span>{loadError}<button onClick={() => setLoadError(null)}>×</button></div>}{clipboardInput && <div className="clipboard-banner"><span>⎘</span><span className="clipboard-text" title={clipboardInput}>{t('shell.clipboardDetected', { value: clipboardInput })}</span><button className="small-button" onClick={() => void acceptClipboardInput()}>{t('shell.addTask')}</button><button className="banner-dismiss" onClick={dismissClipboardInput} aria-label={t('shell.dismiss')}>×</button></div>}{updateReady && updateReady !== updateDismissed && <div className="update-banner"><span>◉</span><span>{t('shell.updateReady', { version: updateReady })}</span><button className="small-button primary" onClick={() => void installUpdate()}>{t('shell.restartUpdate')}</button><button className="banner-dismiss" onClick={() => setUpdateDismissed(updateReady)} aria-label={t('shell.dismiss')}>×</button></div>}<section className="content-area">{content}</section></main><DownloadsPanel torrents={torrents} onRefresh={refreshStatuses} onSelect={selectTorrent} focusHash={focusHash} onFocusHandled={() => setFocusHash(null)} open={downloadsOpen} onOpenChange={setDownloadsOpen} globalStat={globalStat} activeCount={activeCount} visible={viewMode !== 'player' && viewMode !== 'browser'} /></div>
+  const content = <ErrorBoundary>{loading ? <div className="page-center"><div className="loading-spinner" /><span>{t('shell.connecting')}</span></div> : viewMode === 'settings' ? <Settings theme={themeMode} effectiveMode={effectiveMode} spectrum={spectrum} effectiveSpectrum={effectiveSpectrum} resolvedMode={resolvedMode} previewTorrent={torrents.find((torrent) => torrent.status === 'downloading' || torrent.status === 'connecting') ?? torrents[0] ?? null} onPreviewMode={previewMode} onPreviewSpectrum={previewSpectrum} onPreviewEnd={previewEnd} onCommitMode={commitThemeMode} onCommitSpectrum={commitSpectrum} onReset={resetTheme} language={language} onLanguageChange={changeLanguage} /> : viewMode === 'people' ? <PeoplePage onOpenPerson={openPersonInLibrary} onOpenSettings={() => setViewMode('settings')} /> : viewMode === 'browser' ? <BrowserPage onPlay={playSniffed} onAddTask={addSniffedTask} downloadsOpen={downloadsOpen} onToggleDownloads={() => setDownloadsOpen((value) => !value)} onBack={() => setViewMode('home')} /> : viewMode === 'player' && playingFile && (selectedTorrent || playingFile.localPath || playingFile.remote) ? <Suspense fallback={<div className="page-center"><div className="loading-spinner" /><span>{t('shell.loadingPlayer')}</span></div>}><Player infoHash={playingFile.localPath ? LOCAL_MEDIA_HASH : selectedTorrent?.infoHash || ''} file={playingFile} subtitles={attachableSubtitles} playlist={playlist} dynamicColor={spectrum.playerDynamicColor} onSelectFile={(entry) => void playEntry(entry)} onBack={() => { setPlayingFile(null); setViewMode(playerOrigin) }} /></Suspense> : <Home parsingTask={parsingTask} onParsingChange={setParsingHash} onTorrentAdded={added} onPlayFile={playParsedFile} onDownload={(status, filePaths) => void downloadParsedTask(status, filePaths)} onQuickDownload={() => { void refreshStatuses(); setDownloadsOpen(true) }} onDropMedia={(paths) => void importAndPlay(paths)} torrents={torrents} selectedTorrent={selectedTorrent} localLibrary={localLibrary} onSelectTorrent={selectTorrent} onResumeTorrent={resumeTorrent} onDetailFilePlay={(file) => { if (selectedTorrent) void startPlay(selectedTorrent, file) }} onRemove={(torrent, destroy) => void removeTorrent(torrent, destroy)} onCloseDetail={() => setSelectedHash(null)} onImportLocal={() => void importLocal()} onPlayLocalFile={playLocalEntry} onRemoveLocal={(entry, deleteFile) => void removeLocalEntry(entry, deleteFile)} onRefreshLocal={refreshLocalLibrary} />}</ErrorBoundary>
+  return <div className="app-shell" onDragOver={onShellDragOver} onDrop={onShellDrop}><aside className={`app-sidebar ${collapsed ? 'is-collapsed' : ''}`}><button className="brand" onClick={toggleCollapsed} title={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-label={collapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-expanded={!collapsed}><AppIcon className="brand-mark" decorative /><span className="brand-name">BT<span>Viewer</span></span><span className="brand-toggle" aria-hidden="true">‹</span></button><nav className="main-nav">{navItems.map((item) => <button key={item.key} className={`nav-item ${(viewMode === item.key || (viewMode === 'player' && item.key === 'home')) ? 'is-active' : ''}`} onClick={() => setViewMode(item.key)}><span className="nav-icon">{item.icon}</span><span className="nav-label">{t(item.labelKey)}</span></button>)}</nav><div className="sidebar-bottom"><span className="online-dot" />{!collapsed && (globalStat && (globalStat.downloadSpeed > 0 || globalStat.uploadSpeed > 0) ? <span className="global-speed"><b>↓</b>{formatSpeed(globalStat.downloadSpeed)}<b>↑</b>{formatSpeed(globalStat.uploadSpeed)}</span> : <span>{t('shell.online')}</span>)}<ThemeQuickPanel mode={themeMode} effectiveMode={effectiveMode} spectrum={spectrum} effectiveSpectrum={effectiveSpectrum} resolvedMode={resolvedMode} onPreviewMode={previewMode} onPreviewSpectrum={previewSpectrum} onPreviewEnd={previewEnd} onCommitMode={commitThemeMode} onCommitSpectrum={commitSpectrum} onReset={resetTheme} onOpenSettings={() => setViewMode('settings')} /><button className={`limit-trigger ${speedLimit ? 'is-on' : ''}`} onClick={() => setLimitOpen((value) => !value)} title={t('shell.limitTitle')}>{speedLimit ? `${t('shell.limit')} ${speedLimit}` : t('shell.limit')}</button>{limitOpen && <div className="limit-popover"><div className="limit-popover-head">{t('shell.limitTitle')}<span>{speedLimit ? t('shell.limitCurrent', { value: speedLimit }) : t('shell.limitNone')}</span></div><div className="limit-presets">{[['', t('shell.limitOff')], ['1M', '1M'], ['3M', '3M'], ['5M', '5M'], ['10M', '10M']].map(([value, label]) => <button key={value || 'off'} className={speedLimit === value ? 'is-active' : ''} onClick={() => void applySpeedLimit(value)}>{label}</button>)}</div><small>{t('shell.limitHint')}</small></div>}</div></aside><main className="app-main"><header className="topbar"><div className="window-drag" /><div className="topbar-right"><div className="window-controls no-drag"><button onClick={() => void ipc.minimizeWindow()} aria-label={t('shell.minimize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10" stroke="currentColor" strokeWidth="1" /></svg></button><button onClick={() => void ipc.toggleMaximizeWindow()} aria-label={t('shell.maximize')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1" /></svg></button><button className="close-control" onClick={() => void ipc.closeWindow()} aria-label={t('shell.close')}><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeWidth="1" /></svg></button></div></div></header>{loadError && <div className="error-banner"><span>!</span>{loadError}<button onClick={() => setLoadError(null)}>×</button></div>}{clipboardInput && <div className="clipboard-banner"><span>⎘</span><span className="clipboard-text" title={clipboardInput}>{t('shell.clipboardDetected', { value: clipboardInput })}</span><button className="small-button" onClick={() => void acceptClipboardInput()}>{t('shell.addTask')}</button><button className="banner-dismiss" onClick={dismissClipboardInput} aria-label={t('shell.dismiss')}>×</button></div>}{updateReady && updateReady !== updateDismissed && <div className="update-banner"><span>◉</span><span>{t('shell.updateReady', { version: updateReady })}</span><button className="small-button primary" onClick={() => void installUpdate()}>{t('shell.restartUpdate')}</button><button className="banner-dismiss" onClick={() => setUpdateDismissed(updateReady)} aria-label={t('shell.dismiss')}>×</button></div>}<section className="content-area">{content}</section></main><DownloadsPanel torrents={torrents} onRefresh={refreshStatuses} onSelect={selectTorrent} focusHash={focusHash} onFocusHandled={() => setFocusHash(null)} open={downloadsOpen} onOpenChange={setDownloadsOpen} globalStat={globalStat} activeCount={activeCount} visible={viewMode !== 'player' && viewMode !== 'browser'} /></div>
 }
 export default App

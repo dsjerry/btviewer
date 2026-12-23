@@ -8,8 +8,8 @@ import { ConfirmDialog } from './ConfirmDialog'
 import pkg from '../../package.json'
 import { fieldPatch, requiresEngineRestart, validateField, type EditableField } from '../services/settings-fields'
 import { POST_ACTION_LABELS } from '../../electron/infra/post-action'
-import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, ThemeAccent, ThemeMode } from '../types'
-import { THEME_ACCENTS } from '../services/theme-accents'
+import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, SpectrumThemeSettings, ThemeMode, TorrentStatus } from '../types'
+import ThemeWorkbench, { type ThemeClickOrigin } from './ThemeWorkbench'
 import { startPeopleAnalysis, stopPeopleAnalysis } from '../services/people-runtime'
 
 interface SettingsState { capabilities?: { closeToTray: boolean; launchOnStartup: boolean }; downloadDir: string; trackers: string; maxConcurrentDownloads: number; speedLimit: string; httpSplit: number; ytdlpPath: string; ytdlpBrowser: string; proxy: string; opensubtitlesApiKey: string; logDir: string; closeToTray?: boolean; launchOnStartup?: boolean; notifyOnComplete?: boolean; registerMagnet?: boolean; clipboardWatch?: boolean; gestureEnabled: boolean; peopleEnabled: boolean; postAction: PostAction; listenPort: string; enableDht: boolean; enablePex: boolean; enableLpd: boolean; btEncryption: 'auto' | 'require'; seedMode: 'off' | 'ratio' | 'time'; seedRatio: number; seedMinutes: number; streamPriority: boolean; verifyOnStart: boolean; autoRetry: boolean; maxRetries: number }
@@ -66,18 +66,29 @@ const REPO_URL = 'https://github.com/dsjerry/btviewer'
 // 版本更新改为跳转 GitHub Releases：由用户自行查看新版本与更新说明
 const RELEASES_URL = `${REPO_URL}/releases/latest`
 
-const themeOptions = (): Array<{ value: ThemeMode; label: string; icon: string }> => [
-  { value: 'light', label: t('settings.themeLight'), icon: '☀' },
-  { value: 'dark', label: t('settings.themeDark'), icon: '☾' },
-  { value: 'system', label: t('settings.themeSystem'), icon: '◐' }
-]
-
 const LANGUAGE_OPTIONS: Array<{ value: Language; label: string; icon: string }> = [
   { value: 'zh', label: '简体中文', icon: '文' },
   { value: 'en', label: 'English', icon: 'A' }
 ]
 
-const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) => void; accent: ThemeAccent; onAccentChange: (accent: ThemeAccent) => void; language: Language; onLanguageChange: (language: Language) => void }> = ({ theme, onThemeChange, accent, onAccentChange, language, onLanguageChange }) => {
+interface SettingsProps {
+  theme: ThemeMode
+  effectiveMode: ThemeMode
+  spectrum: SpectrumThemeSettings
+  effectiveSpectrum: SpectrumThemeSettings
+  resolvedMode: 'light' | 'dark'
+  previewTorrent?: TorrentStatus | null
+  onPreviewMode: (mode: ThemeMode) => void
+  onPreviewSpectrum: (spectrum: SpectrumThemeSettings) => void
+  onPreviewEnd: () => void
+  onCommitMode: (mode: ThemeMode, origin?: ThemeClickOrigin) => void
+  onCommitSpectrum: (spectrum: SpectrumThemeSettings, origin?: ThemeClickOrigin) => void
+  onReset: (origin?: ThemeClickOrigin) => void
+  language: Language
+  onLanguageChange: (language: Language) => void
+}
+
+const Settings: React.FC<SettingsProps> = ({ theme, effectiveMode, spectrum, effectiveSpectrum, resolvedMode, previewTorrent, onPreviewMode, onPreviewSpectrum, onPreviewEnd, onCommitMode, onCommitSpectrum, onReset, language, onLanguageChange }) => {
   const [state, setState] = useState<SettingsState | null>(null)
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null)
   // yt-dlp 可用性：页面打开时自动检测一次，也可手动重新检测
@@ -385,26 +396,23 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
         <div className="empty-state"><span>⚙</span><strong>{notice ? notice.text : t('settings.loadingSettings')}</strong></div>
       ) : (
         <>
-          <div className="settings-card">
+          <div className="settings-card spectrum-settings-card">
             <h3>{t('settings.appearance')}</h3>
             <p>{t('settings.appearanceHint')}</p>
-            <div className="theme-options" role="radiogroup" aria-label="外观主题">
-              {themeOptions().map((option) => (
-                <button key={option.value} className={`theme-option ${theme === option.value ? 'is-active' : ''}`} role="radio" aria-checked={theme === option.value} onClick={() => onThemeChange(option.value)}>
-                  <span className="theme-option-icon">{option.icon}</span>
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            <h3 className="settings-subheading">{t('settings.accentColor')}</h3>
-            <p>{t('settings.accentHint')}</p>
-            <div className="accent-options" role="radiogroup" aria-label={t('settings.accentColor')}>
-              {THEME_ACCENTS.map((option) => (
-                <button key={option.id} className={`accent-option ${accent === option.id ? 'is-active' : ''}`} role="radio" aria-checked={accent === option.id} title={t(option.labelKey)} aria-label={t(option.labelKey)} onClick={() => onAccentChange(option.id)}>
-                  <span className="accent-swatch" style={{ background: option.swatch }} aria-hidden="true" />
-                </button>
-              ))}
-            </div>
+            <ThemeWorkbench
+              mode={theme}
+              effectiveMode={effectiveMode}
+              spectrum={spectrum}
+              effectiveSpectrum={effectiveSpectrum}
+              resolvedMode={resolvedMode}
+              previewTorrent={previewTorrent}
+              onPreviewMode={onPreviewMode}
+              onPreviewSpectrum={onPreviewSpectrum}
+              onPreviewEnd={onPreviewEnd}
+              onCommitMode={onCommitMode}
+              onCommitSpectrum={onCommitSpectrum}
+              onReset={onReset}
+            />
           </div>
           <div className="settings-card">
             <h3>{language === 'en' ? 'Language' : '界面语言'}</h3>

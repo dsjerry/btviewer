@@ -156,7 +156,18 @@ export interface ThemeBootCache {
   resolved: 'light' | 'dark'
   accent: string
   vars: Record<string, string>
+  // 亮/暗各自的完整内联变量（分模式或自定义色时首屏按系统亮暗选择，避免一闪）
+  varsByMode?: { light: Record<string, string>; dark: Record<string, string> }
   spectrum: SpectrumThemeSettings
+}
+
+const sanitizeVars = (value: unknown): Record<string, string> => {
+  if (!value || typeof value !== 'object') return {}
+  const result: Record<string, string> = {}
+  for (const [key, item] of Object.entries(value)) {
+    if (key.startsWith('--') && typeof item === 'string') result[key] = item
+  }
+  return result
 }
 
 export function parseBootCache(raw: unknown): ThemeBootCache | null {
@@ -168,16 +179,17 @@ export function parseBootCache(raw: unknown): ThemeBootCache | null {
   const resolved = source.mode === 'system'
     ? (source.resolved === 'light' ? 'light' : 'dark')
     : source.mode
+  const byMode = source.varsByMode
+  const varsByMode = byMode && typeof byMode === 'object'
+    ? { light: sanitizeVars(byMode.light), dark: sanitizeVars(byMode.dark) }
+    : undefined
   return {
     v: 1,
     mode: source.mode,
     resolved,
     accent: typeof source.accent === 'string' ? source.accent : '',
-    vars: source.vars && typeof source.vars === 'object' ? Object.fromEntries(Object.entries(source.vars).filter(([, value]) => typeof value === 'string')) : {},
+    vars: sanitizeVars(source.vars),
+    ...(varsByMode ? { varsByMode } : {}),
     spectrum
   }
-}
-
-export function resolveBootVars(cache: ThemeBootCache, mode: 'light' | 'dark', accent: string, vars: Record<string, string>): ThemeBootCache {
-  return { ...cache, resolved: mode, accent, vars: { ...vars } }
 }

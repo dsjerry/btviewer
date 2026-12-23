@@ -25,6 +25,7 @@ export interface AccentTokens {
   playbackBright: string
   playbackHover: string
   playbackNotice: string
+  playbackMuted: string
   playbackOn: string
 }
 
@@ -225,6 +226,7 @@ export function deriveAccentTokens(hex: string, mode: 'light' | 'dark'): AccentT
     playbackBright: darkRamp.bright,
     playbackHover: darkRamp.hover,
     playbackNotice: darkRamp.notice,
+    playbackMuted: darkRamp.muted,
     playbackOn
   }
 }

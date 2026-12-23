@@ -6,6 +6,38 @@
     <!-- worker-src 'self' blob:：video.js VHS 解析 HLS 分片要从 blob: URL 建 Worker（未显式声明时回退 script-src 会被拒） -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ai:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: sprite:; media-src 'self' blob: http://127.0.0.1:* http://localhost:*; connect-src 'self' ws: http: https: ai:; font-src 'self' data:; object-src 'none'; base-uri 'none'" />
     <title>BTViewer</title>
+    <style>
+      html{background:#11110f;color-scheme:dark}
+      html[data-theme='light']{background:#f2f2ea;color-scheme:light}
+    </style>
+    <script>
+      // 首屏防闪色：在样式与 React 加载前读取上次提交的主题缓存，直接写 data-theme / data-accent 与内联变量。
+      // 只读取 localStorage 中的只读快照，不触碰任何业务状态。
+      (function () {
+        var root = document.documentElement
+        try {
+          var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
+          var fallback = mq && mq.matches ? 'dark' : 'light'
+          var raw = localStorage.getItem('btviewer-theme-boot')
+          var data = raw ? JSON.parse(raw) : null
+          var mode = data && data.mode
+          var resolved = mode === 'system' ? fallback : (mode === 'light' || mode === 'dark' ? mode : (data && data.resolved) || fallback)
+          root.dataset.theme = resolved === 'light' ? 'light' : 'dark'
+          if (data && typeof data.accent === 'string' && data.accent) root.dataset.accent = data.accent
+          var vars = (data && data.varsByMode && data.varsByMode[resolved]) || (data && data.vars)
+          if (vars && typeof vars === 'object') {
+            for (var key in vars) {
+              if (typeof vars[key] === 'string') root.style.setProperty(key, vars[key])
+            }
+          }
+        } catch (error) {
+          try {
+            var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+            root.dataset.theme = dark ? 'dark' : 'light'
+          } catch (ignored) { /* 保持默认暗色 */ }
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

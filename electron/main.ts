@@ -408,7 +408,12 @@ async function createWindow() {
       sandbox: true
     },
     titleBarStyle: 'hiddenInset',
-    backgroundColor: loadSettings().theme === 'light' ? '#f2f2ea' : '#11110f',
+    // 首屏窗口底色跟随已保存的主题；system 模式按当前系统亮暗选择，减少启动闪色
+    backgroundColor: (() => {
+      const savedTheme = loadSettings().theme
+      const useDark = savedTheme === 'dark' || (savedTheme !== 'light' && nativeTheme.shouldUseDarkColors)
+      return useDark ? '#11110f' : '#f2f2ea'
+    })(),
     // 自启静默启动：先隐藏窗口，由托盘唤起
     show: !process.argv.includes('--hidden')
   })

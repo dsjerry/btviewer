@@ -1,6 +1,6 @@
 import type { SpectrumThemeSettings, ThemeAccent, ThemeMode } from '../types'
 import { DEFAULT_THEME_ACCENT, resolveAccent } from './theme-accents'
-import { resolveAppearance, resolveSpectrumSettings, type ThemeBootCache } from './spectrum-theme'
+import { parseBootCache, resolveAppearance, type ThemeBootCache } from './spectrum-theme'
 import { deriveAccentTokens, normalizeHex } from './spectrum-color'
 
 const scheme = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -12,7 +12,7 @@ const AMBIANCE_KEYS = ['--ambiance-card-pct', '--ambiance-sidebar-pct', '--ambia
 const CUSTOM_TOKEN_KEYS = [
   '--accent-raw', '--accent-bright', '--accent-hover', '--accent-notice', '--accent-muted',
   '--accent-light-text', '--accent-light-hover', '--accent-light-border', '--accent-on',
-  '--accent-raw-playback', '--accent-bright-playback', '--accent-hover-playback', '--accent-notice-playback', '--accent-on-playback'
+  '--accent-raw-playback', '--accent-bright-playback', '--accent-hover-playback', '--accent-notice-playback', '--accent-muted-playback', '--accent-on-playback'
 ] as const
 const ALL_MANAGED_KEYS = [...AMBIANCE_KEYS, ...CUSTOM_TOKEN_KEYS]
 
@@ -79,6 +79,7 @@ export function buildThemeInlineVars(spectrum: SpectrumThemeSettings, resolved: 
     vars['--accent-bright-playback'] = tokens.playbackBright
     vars['--accent-hover-playback'] = tokens.playbackHover
     vars['--accent-notice-playback'] = tokens.playbackNotice
+    vars['--accent-muted-playback'] = tokens.playbackMuted
     vars['--accent-on-playback'] = tokens.playbackOn
   }
   return vars
@@ -105,6 +106,10 @@ export function applySpectrumTheme(application: ThemeApplication, options: Apply
       resolved,
       accent: root.dataset.accent ?? '',
       vars,
+      varsByMode: {
+        light: buildThemeInlineVars(spectrum, 'light'),
+        dark: buildThemeInlineVars(spectrum, 'dark')
+      },
       spectrum
     })
   }
@@ -118,33 +123,8 @@ export function readBootCache(): ThemeBootCache | null {
   try {
     const raw = localStorage.getItem(THEME_BOOT_KEY)
     if (!raw) return null
-    return parseStoredBoot(JSON.parse(raw))
+    return parseBootCache(JSON.parse(raw))
   } catch { return null }
-}
-
-function parseStoredBoot(raw: unknown): ThemeBootCache | null {
-  if (!raw || typeof raw !== 'object') return null
-  const source = raw as Partial<ThemeBootCache>
-  if (source.v !== 1) return null
-  if (source.mode !== 'light' && source.mode !== 'dark' && source.mode !== 'system') return null
-  const spectrum = resolveSpectrumSettings(source.spectrum, source.spectrum ? undefined : 'lime')
-  const resolved = source.mode === 'system'
-    ? (source.resolved === 'light' ? 'light' : 'dark')
-    : source.mode
-  const vars: Record<string, string> = {}
-  if (source.vars && typeof source.vars === 'object') {
-    for (const [key, value] of Object.entries(source.vars)) {
-      if (ALL_MANAGED_KEYS.includes(key as typeof ALL_MANAGED_KEYS[number]) && typeof value === 'string') vars[key] = value
-    }
-  }
-  return {
-    v: 1,
-    mode: source.mode,
-    resolved,
-    accent: typeof source.accent === 'string' ? source.accent : '',
-    vars,
-    spectrum
-  }
 }
 
 // 启动时把缓存中的明暗/颜色/内联变量立刻写回 DOM（index.html 首屏脚本负责同样逻辑）

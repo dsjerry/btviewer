@@ -21,6 +21,7 @@ import { seriesKey } from '../services/episode'
 import { byteOffsetFor } from '../../electron/engine/stream-priority'
 import type { GestureAction } from '../services/gesture'
 import { setPeopleAnalysisPaused } from '../services/people-runtime'
+import { playerAccentVars, resolvePlayerColor } from '../services/player-theme'
 import type { CompatAudioTrack, MediaInfo, PlaylistEntry, SkipMarks, SpriteMeta, StreamReadyInfo, SubtitleCandidate as OnlineSubtitleCandidate, TorrentFileInfo } from '../types'
 
 type VjsPlayer = ReturnType<typeof videojs>
@@ -34,7 +35,7 @@ type VjsControlBar = { addChild: (child: unknown, options?: unknown, index?: num
 interface VjsMenuItemLike { on: (event: string, handler: () => void) => unknown; selected: (value: boolean) => void; addClass: (className: string) => void }
 type VjsMenuButtonLike = VjsControlButton
 
-interface PlayerProps { infoHash: string; file: TorrentFileInfo; subtitles: TorrentFileInfo[]; playlist: PlaylistEntry[]; onSelectFile: (entry: PlaylistEntry) => void; onBack: () => void }
+interface PlayerProps { infoHash: string; file: TorrentFileInfo; subtitles: TorrentFileInfo[]; playlist: PlaylistEntry[]; dynamicColor?: boolean; onSelectFile: (entry: PlaylistEntry) => void; onBack: () => void }
 
 const MIME: Record<string, string> = {
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.m4v': 'video/mp4', '.mov': 'video/quicktime',
@@ -163,9 +164,12 @@ async function probeStream(url: string, signal: AbortSignal): Promise<StreamStat
   }
 }
 
-const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, onSelectFile, onBack }) => {
+const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, dynamicColor = false, onSelectFile, onBack }) => {
   const containerRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<VjsPlayer | null>(null)
+  const controlsCleanupRef = useRef<(() => void) | null>(null)
+  const [controlsHidden, setControlsHidden] = useState(false)
+  const [dynamicAccent, setDynamicAccent] = useState<string | null>(null)
   const trackElementsRef = useRef<RemoteTrackElement[]>([])
   const lastSaveRef = useRef(0)
   const [playerReady, setPlayerReady] = useState(0)
@@ -210,6 +214,16 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
   const skipEnabledRef = useRef(skipEnabled); skipEnabledRef.current = skipEnabled
   const marksRef = useRef(marksStore); marksRef.current = marksStore
   const lastSkipRef = useRef<{ action: string; at: number }>({ action: '', at: 0 })
+  // 封面/缩略图动态取色（默认关闭）：失败或无图时回退 null，由当前主题色接管
+  useEffect(() => {
+    let active = true
+    if (!dynamicColor) { setDynamicAccent(null); return () => { active = false } }
+    setDynamicAccent(null)
+    void resolvePlayerColor(infoHash, file.path).then((hex) => {
+      if (active) setDynamicAccent(hex)
+    }).catch(() => { if (active) setDynamicAccent(null) })
+    return () => { active = false }
+  }, [dynamicColor, infoHash, file.path])
   // 统一的提示条出口：播放器事件回调里也要用，所以在状态声明后就定义
   const pushToast = (text: string) => {
     setToast(text)
@@ -783,6 +797,19 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       // 把控制条顶出可视区（3D 全景 1:1 / 竖幅片源必现）
       const player = videojs(element, { controls: true, autoplay: false, preload: 'auto', fill: true, responsive: true, language: 'zh-CN', playbackRates: [0.5, 0.75, 1, 1.25, 1.5, 2], sources: [source] })
       playerRef.current = player
+      setControlsHidden(false)
+      controlsCleanupRef.current?.()
+      const syncControlsHidden = () => {
+        if (player.isDisposed()) return
+        const fullscreen = !!document.fullscreenElement || (typeof player.isFullscreen === 'function' && player.isFullscreen())
+        const inactive = (typeof player.userActive === 'function' && player.userActive() === false) || player.hasClass('vjs-user-inactive')
+        setControlsHidden(!!fullscreen && inactive)
+      }
+      player.on('userinactive', syncControlsHidden)
+      player.on('useractive', syncControlsHidden)
+      player.on('fullscreenchange', syncControlsHidden)
+      document.addEventListener('fullscreenchange', syncControlsHidden)
+      controlsCleanupRef.current = () => { document.removeEventListener('fullscreenchange', syncControlsHidden) }
       let lastVolumeSave = 0
       // 音量/倍速变化时持久化（拖动音量条会密集触发，做节流）
       player.on('volumechange', () => { const now = Date.now(); if (now - lastVolumeSave < 400) return; lastVolumeSave = now; localStorage.setItem(VOLUME_KEY, String(player.volume() ?? 1)) })
@@ -1087,6 +1114,8 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
       window.clearInterval(recordTimerRef.current)
       setRecording(false)
       if (recordSessionRef.current) { void ipc.recordAbort(recordSessionRef.current).catch(() => undefined); recordSessionRef.current = null }
+      controlsCleanupRef.current?.()
+      controlsCleanupRef.current = null
       stereoMenuRef.current = null
       stereoEntriesRef.current = []
       // 合并渲染的画布随旧 .video-js 一起被移除，这里释放 WebGL 资源
@@ -1413,7 +1442,8 @@ const Player: React.FC<PlayerProps> = ({ infoHash, file, subtitles, playlist, on
     )
   }
 
-  return <div className="player-page"><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-help"><span className="gesture-badge" tabIndex={0}>● {t('player.gestureBadge')}</span><span className="gesture-help-tooltip" role="tooltip"><strong>{t('player.gestureHelpTitle')}</strong><ul><li>{t('player.gestureHelpPalm')}</li><li>{t('player.gestureHelpPoint')}</li><li>{t('player.gestureHelpFist')}</li></ul><small>{t('player.gestureBadgeTitle')}</small></span></span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={toggleSubtitle} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={toggleExtras} title={t('player.extrasTitle')}>{t('player.extras')}</button><button className={`playlist-button subtitle-trigger ${infoOpen ? 'is-on' : ''}`} onClick={toggleInfo} title={t('player.infoTitle')}>{t('player.info')}</button>{!file.remote && <button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>}{extrasOpen && <div className="subtitle-panel extras-panel">
+  const playerThemeStyle = dynamicAccent ? playerAccentVars(dynamicAccent) as React.CSSProperties : undefined
+  return <div className={`player-page ${controlsHidden ? 'is-controls-hidden' : ''}`} style={playerThemeStyle} data-dynamic-color={dynamicColor ? (dynamicAccent ? 'active' : 'fallback') : 'off'}><header className="player-header"><button className="back-link" onClick={onBack}>{t('player.back')}</button><div className="player-heading"><span className={`file-icon ${file.type}`}>{file.type === 'audio' ? '♫' : '▶'}</span><div><h2>{file.name}</h2><p>{file.type === 'audio' ? t('player.audioPlayback') : t('player.videoPlayback')}</p></div></div>{gestureActive && <span className="gesture-help"><span className="gesture-badge" tabIndex={0}>● {t('player.gestureBadge')}</span><span className="gesture-help-tooltip" role="tooltip"><strong>{t('player.gestureHelpTitle')}</strong><ul><li>{t('player.gestureHelpPalm')}</li><li>{t('player.gestureHelpPoint')}</li><li>{t('player.gestureHelpFist')}</li></ul><small>{t('player.gestureBadgeTitle')}</small></span></span>}{playlist.length > 1 && <div className="playlist-controls"><button className="playlist-button" disabled={currentIndex <= 0} onClick={() => playIndex(currentIndex - 1)} title={t('player.prevEpisode')}>⏮</button>{episodeTag && <span className="playlist-episode">{episodeLabel(episodeTag)}</span>}<span className="playlist-index">{currentIndex + 1} / {playlist.length}</span><button className="playlist-button" disabled={currentIndex < 0 || currentIndex >= playlist.length - 1} onClick={() => playIndex(currentIndex + 1)} title={nextEntry ? `下一集：${nextEntry.torrentName}${episodeLabel(parseEpisode(nextEntry.file.name)) ? ` · ${episodeLabel(parseEpisode(nextEntry.file.name))}` : ''}` : '下一集'}>⏭</button><button className={`playlist-button autoplay-toggle ${autoPlay ? 'is-on' : ''}`} onClick={toggleAutoPlay} title={t('player.autoplayTitle')}>{t('player.autoplay')}{autoPlay ? t('player.on') : t('player.off')}</button></div>}<button className={`playlist-button subtitle-trigger ${subtitleOpen || activeTrack >= 0 ? 'is-on' : ''}`} onClick={toggleSubtitle} title={t('player.subtitleTitle')}>{t('player.subtitle')}{activeTrack >= 0 ? ' ●' : ''}</button><button className={`playlist-button subtitle-trigger ${extrasOpen ? 'is-on' : ''}`} onClick={toggleExtras} title={t('player.extrasTitle')}>{t('player.extras')}</button><button className={`playlist-button subtitle-trigger ${infoOpen ? 'is-on' : ''}`} onClick={toggleInfo} title={t('player.infoTitle')}>{t('player.info')}</button>{!file.remote && <button className="playlist-button compat-trigger" onClick={() => void startCompatPlayback()} disabled={compat.phase === 'preparing' || compat.phase === 'running'} title={t('player.compatTitle')}>⇄ 兼容播放</button>}{extrasOpen && <div className="subtitle-panel extras-panel">
   <div className="subtitle-panel-head"><span>{t('player.settings')}</span><button className="subtitle-close" onClick={() => setExtrasOpen(false)} aria-label={t('player.closeSettings')}>×</button></div>
   <div className="extras-section">
     <div className="extras-title">{t('player.marks')}<span className="extras-note">{t('player.marksNote')}</span></div>

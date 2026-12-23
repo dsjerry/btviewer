@@ -89,3 +89,24 @@ describe('氛围强度变量', () => {
     expect(Object.values(computeAmbianceVars(0)).every((value) => value === '0%')).toBe(true)
   })
 })
+
+describe('首屏主题缓存解析', () => {
+  it('清洗缓存并保留明暗两套首屏变量', async () => {
+    const { parseBootCache } = await import('../src/services/spectrum-theme')
+    const parsed = parseBootCache({
+      v: 1, mode: 'system', resolved: 'dark', accent: 'custom',
+      vars: { '--accent-raw': '#ff9d62', bad: 1 },
+      varsByMode: { light: { '--accent-raw': '#ff9d62' }, dark: { '--ambiance-card-pct': '3.5%' } },
+      spectrum: { accent: 'custom', customColor: '#ff9d62', intensity: 40, perMode: true, light: { accent: 'mint', customColor: '#56e0cd', intensity: 20 }, dark: { accent: 'custom', customColor: '#ff9d62', intensity: 40 } }
+    })
+    expect(parsed?.mode).toBe('system')
+    expect(parsed?.accent).toBe('custom')
+    expect(parsed?.vars).toEqual({ '--accent-raw': '#ff9d62' })
+    expect(parsed?.varsByMode?.light['--accent-raw']).toBe('#ff9d62')
+    expect(parsed?.varsByMode?.dark['--ambiance-card-pct']).toBe('3.5%')
+    expect(parsed?.spectrum.light.accent).toBe('mint')
+    expect(parsed?.spectrum.dark.intensity).toBe(40)
+    expect(parseBootCache({ v: 2, mode: 'dark' })).toBeNull()
+    expect(parseBootCache(null)).toBeNull()
+  })
+})
