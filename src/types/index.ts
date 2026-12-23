@@ -322,6 +322,9 @@ export interface EngineNetworkStatus {
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
+// 主题强调色：每个预设在暗色/亮色主题下各有对应色值（见 global.css 的 [data-accent] 规则）
+export type ThemeAccent = 'lime' | 'sky' | 'violet' | 'amber' | 'rose'
+
 // 界面语言（C6）：默认中文，可切英文
 export type Language = 'zh' | 'en'
 
@@ -340,6 +343,8 @@ export interface AppSettings {
   proxy?: string
   logDir?: string
   theme?: ThemeMode
+  // 主题强调色（缺省 lime，保持原有霓虹绿）
+  themeColor?: ThemeAccent
   // 界面语言（缺省中文）
   language?: Language
   // 关闭窗口时是否隐藏到托盘；缺省视为开启

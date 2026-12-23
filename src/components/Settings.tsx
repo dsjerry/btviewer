@@ -8,7 +8,8 @@ import { ConfirmDialog } from './ConfirmDialog'
 import pkg from '../../package.json'
 import { fieldPatch, requiresEngineRestart, validateField, type EditableField } from '../services/settings-fields'
 import { POST_ACTION_LABELS } from '../../electron/infra/post-action'
-import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, ThemeMode } from '../types'
+import type { AiModelId, AiModelStatus, AppSettings, EngineNetworkStatus, Language, PostAction, ThemeAccent, ThemeMode } from '../types'
+import { THEME_ACCENTS } from '../services/theme-accents'
 import { startPeopleAnalysis, stopPeopleAnalysis } from '../services/people-runtime'
 
 interface SettingsState { capabilities?: { closeToTray: boolean; launchOnStartup: boolean }; downloadDir: string; trackers: string; maxConcurrentDownloads: number; speedLimit: string; httpSplit: number; ytdlpPath: string; ytdlpBrowser: string; proxy: string; opensubtitlesApiKey: string; logDir: string; closeToTray?: boolean; launchOnStartup?: boolean; notifyOnComplete?: boolean; registerMagnet?: boolean; clipboardWatch?: boolean; gestureEnabled: boolean; peopleEnabled: boolean; postAction: PostAction; listenPort: string; enableDht: boolean; enablePex: boolean; enableLpd: boolean; btEncryption: 'auto' | 'require'; seedMode: 'off' | 'ratio' | 'time'; seedRatio: number; seedMinutes: number; streamPriority: boolean; verifyOnStart: boolean; autoRetry: boolean; maxRetries: number }
@@ -76,7 +77,7 @@ const LANGUAGE_OPTIONS: Array<{ value: Language; label: string; icon: string }> 
   { value: 'en', label: 'English', icon: 'A' }
 ]
 
-const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) => void; language: Language; onLanguageChange: (language: Language) => void }> = ({ theme, onThemeChange, language, onLanguageChange }) => {
+const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) => void; accent: ThemeAccent; onAccentChange: (accent: ThemeAccent) => void; language: Language; onLanguageChange: (language: Language) => void }> = ({ theme, onThemeChange, accent, onAccentChange, language, onLanguageChange }) => {
   const [state, setState] = useState<SettingsState | null>(null)
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null)
   // yt-dlp 可用性：页面打开时自动检测一次，也可手动重新检测
@@ -392,6 +393,15 @@ const Settings: React.FC<{ theme: ThemeMode; onThemeChange: (mode: ThemeMode) =>
                 <button key={option.value} className={`theme-option ${theme === option.value ? 'is-active' : ''}`} role="radio" aria-checked={theme === option.value} onClick={() => onThemeChange(option.value)}>
                   <span className="theme-option-icon">{option.icon}</span>
                   {option.label}
+                </button>
+              ))}
+            </div>
+            <h3 className="settings-subheading">{t('settings.accentColor')}</h3>
+            <p>{t('settings.accentHint')}</p>
+            <div className="accent-options" role="radiogroup" aria-label={t('settings.accentColor')}>
+              {THEME_ACCENTS.map((option) => (
+                <button key={option.id} className={`accent-option ${accent === option.id ? 'is-active' : ''}`} role="radio" aria-checked={accent === option.id} title={t(option.labelKey)} aria-label={t(option.labelKey)} onClick={() => onAccentChange(option.id)}>
+                  <span className="accent-swatch" style={{ background: option.swatch }} aria-hidden="true" />
                 </button>
               ))}
             </div>
